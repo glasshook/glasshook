@@ -1,0 +1,25 @@
+# Secrets
+.env
+*.env
+!.env.example
+
+# Logs / runtime
+*.log
+*.pid
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Xcode / build
+build/
+DerivedData/
+*.xcuserdata
+xcuserdata/
+*.xcuserstate
+*.ipa
+*.dSYM.zip
+
+# macOS
+.DS_Store

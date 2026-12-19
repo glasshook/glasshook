@@ -1,0 +1,348 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A1000000000000000000B001 /* GlassHookApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F001 /* GlassHookApp.swift */; };
+		A1000000000000000000B002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F002 /* ContentView.swift */; };
+		A1000000000000000000B003 /* GlassesManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F003 /* GlassesManager.swift */; };
+		A1000000000000000000B004 /* GrokRealtimeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F004 /* GrokRealtimeClient.swift */; };
+		A1000000000000000000B005 /* BridgeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F005 /* BridgeClient.swift */; };
+		A1000000000000000000B006 /* AudioSessionHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F006 /* AudioSessionHelper.swift */; };
+		A1000000000000000000B007 /* ProactiveAudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F009 /* ProactiveAudioManager.swift */; };
+		A1000000000000000000B008 /* OpenAILiveClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F010 /* OpenAILiveClient.swift */; };
+		A1000000000000000000B012 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000D003 /* WebRTC */; };
+		A1000000000000000000B010 /* MWDATCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000D001 /* MWDATCore */; };
+		A1000000000000000000B011 /* MWDATCamera in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000D002 /* MWDATCamera */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A1000000000000000000F000 /* GlassHook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GlassHook.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000F001 /* GlassHookApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassHookApp.swift; sourceTree = "<group>"; };
+		A1000000000000000000F002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		A1000000000000000000F003 /* GlassesManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesManager.swift; sourceTree = "<group>"; };
+		A1000000000000000000F004 /* GrokRealtimeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrokRealtimeClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000F005 /* BridgeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000F006 /* AudioSessionHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionHelper.swift; sourceTree = "<group>"; };
+		A1000000000000000000F007 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A1000000000000000000F008 /* GlassHook.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GlassHook.entitlements; sourceTree = "<group>"; };
+		A1000000000000000000F009 /* ProactiveAudioManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProactiveAudioManager.swift; sourceTree = "<group>"; };
+		A1000000000000000000F010 /* OpenAILiveClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAILiveClient.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A1000000000000000000C002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000B010 /* MWDATCore in Frameworks */,
+				A1000000000000000000B011 /* MWDATCamera in Frameworks */,
+				A1000000000000000000B012 /* WebRTC in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A1000000000000000000E000 = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000E001 /* GlassHook */,
+				A1000000000000000000E002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1000000000000000000E001 /* GlassHook */ = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000F001 /* GlassHookApp.swift */,
+				A1000000000000000000F002 /* ContentView.swift */,
+				A1000000000000000000F003 /* GlassesManager.swift */,
+				A1000000000000000000F004 /* GrokRealtimeClient.swift */,
+				A1000000000000000000F005 /* BridgeClient.swift */,
+				A1000000000000000000F006 /* AudioSessionHelper.swift */,
+				A1000000000000000000F009 /* ProactiveAudioManager.swift */,
+				A1000000000000000000F010 /* OpenAILiveClient.swift */,
+				A1000000000000000000F007 /* Info.plist */,
+				A1000000000000000000F008 /* GlassHook.entitlements */,
+			);
+			path = GlassHook;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000E002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000F000 /* GlassHook.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A1000000000000000000A001 /* GlassHook */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000L002 /* Build configuration list for PBXNativeTarget "GlassHook" */;
+			buildPhases = (
+				A1000000000000000000C001 /* Sources */,
+				A1000000000000000000C002 /* Frameworks */,
+				A1000000000000000000C003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GlassHook;
+			packageProductDependencies = (
+				A1000000000000000000D001 /* MWDATCore */,
+				A1000000000000000000D002 /* MWDATCamera */,
+				A1000000000000000000D003 /* WebRTC */,
+			);
+			productName = GlassHook;
+			productReference = A1000000000000000000F000 /* GlassHook.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A1000000000000000000P001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					A1000000000000000000A001 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+				};
+			};
+			buildConfigurationList = A1000000000000000000L001 /* Build configuration list for PBXProject "GlassHook" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = "pt-BR";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"pt-BR",
+			);
+			mainGroup = A1000000000000000000E000;
+			packageReferences = (
+				A1000000000000000000R001 /* XCRemoteSwiftPackageReference "meta-wearables-dat-ios" */,
+				A1000000000000000000R002 /* XCRemoteSwiftPackageReference "WebRTC" */,
+			);
+			productRefGroup = A1000000000000000000E002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A1000000000000000000A001 /* GlassHook */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A1000000000000000000C003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A1000000000000000000C001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000B001 /* GlassHookApp.swift in Sources */,
+				A1000000000000000000B002 /* ContentView.swift in Sources */,
+				A1000000000000000000B003 /* GlassesManager.swift in Sources */,
+				A1000000000000000000B004 /* GrokRealtimeClient.swift in Sources */,
+				A1000000000000000000B005 /* BridgeClient.swift in Sources */,
+				A1000000000000000000B006 /* AudioSessionHelper.swift in Sources */,
+				A1000000000000000000B007 /* ProactiveAudioManager.swift in Sources */,
+				A1000000000000000000B008 /* OpenAILiveClient.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A1000000000000000000G001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 17.2;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A1000000000000000000G002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.2;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A1000000000000000000G003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLIENT_TOKEN = "";
+				CODE_SIGN_ENTITLEMENTS = GlassHook/GlassHook.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GlassHook/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				META_APP_ID = "";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.glasshook.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A1000000000000000000G004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLIENT_TOKEN = "";
+				CODE_SIGN_ENTITLEMENTS = GlassHook/GlassHook.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GlassHook/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				META_APP_ID = "";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.glasshook.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A1000000000000000000L001 /* Build configuration list for PBXProject "GlassHook" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000G001 /* Debug */,
+				A1000000000000000000G002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000L002 /* Build configuration list for PBXNativeTarget "GlassHook" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000G003 /* Debug */,
+				A1000000000000000000G004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A1000000000000000000R001 /* XCRemoteSwiftPackageReference "meta-wearables-dat-ios" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/meta/meta-wearables-dat-ios";
+			requirement = {
+				kind = exactVersion;
+				version = 1.2.0;
+			};
+		};
+		A1000000000000000000R002 /* XCRemoteSwiftPackageReference "WebRTC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/stasel/WebRTC";
+			requirement = {
+				kind = exactVersion;
+				version = 159.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1000000000000000000D001 /* MWDATCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000R001 /* XCRemoteSwiftPackageReference "meta-wearables-dat-ios" */;
+			productName = MWDATCore;
+		};
+		A1000000000000000000D002 /* MWDATCamera */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000R001 /* XCRemoteSwiftPackageReference "meta-wearables-dat-ios" */;
+			productName = MWDATCamera;
+		};
+		A1000000000000000000D003 /* WebRTC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1000000000000000000R002 /* XCRemoteSwiftPackageReference "WebRTC" */;
+			productName = WebRTC;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A1000000000000000000P001 /* Project object */;
+}

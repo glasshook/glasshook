@@ -1,0 +1,24 @@
+{
+  "originHash" : "9b851eda70a50325b807165dc235e73823d01652158ed14be36b957bef38e551",
+  "pins" : [
+    {
+      "identity" : "meta-wearables-dat-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/meta/meta-wearables-dat-ios",
+      "state" : {
+        "revision" : "e632f79513909cfd4e250f050fbccf0bf6392ea1",
+        "version" : "1.2.0"
+      }
+    },
+    {
+      "identity" : "webrtc",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/stasel/WebRTC",
+      "state" : {
+        "revision" : "bd2581ba9b7303ce058fc29bf8b387736991a930",
+        "version" : "159.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}
