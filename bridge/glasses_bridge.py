@@ -4,7 +4,7 @@
 Stdlib only (http.server + urllib + json + threading).
 
 Endpoints
-  GET  /health   -> {"ok": true, "has_xai_key": bool, "has_webhook_secret": bool, "port": int}
+  GET  /health   -> {"ok": true, "version": str, "has_xai_key": bool, "has_webhook_secret": bool, "port": int}
   POST /session  -> ephemeral realtime client secret (XAI_API_KEY stays on this machine)
   POST /vision   -> {"image_base64", "question"} -> grok-4.7 /v1/responses -> {"answer"}
   POST /grokbot  -> {"command", "context", "vision_summary"} -> agent webhook (WEBHOOK_URL)
@@ -40,6 +40,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+DEFAULT_VERSION = "1.0.0"
+
+
+def _load_version() -> str:
+    """Read VERSION from the repository root (parent of bridge/); fall back if missing."""
+    try:
+        value = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return DEFAULT_VERSION
+    return value or DEFAULT_VERSION
+
+
+BRIDGE_VERSION = _load_version()
 ENV_FILE = HERE / ".env"
 
 XAI_BASE = "https://api.grok.com/v1"
@@ -912,6 +925,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
+                    "version": BRIDGE_VERSION,
                     "has_xai_key": bool(CONFIG.xai_api_key),
                     "has_webhook_secret": bool(CONFIG.webhook_secret),
                     "has_openai_key": bool(CONFIG.openai_api_key),

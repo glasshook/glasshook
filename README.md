@@ -67,7 +67,7 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 
 | Route | Auth | Body | Response |
 |---|---|---|---|
-| `GET /health` | — | — | `{ok, has_xai_key, has_openai_key, has_webhook_secret, port}` |
+| `GET /health` | — | — | `{ok, version, has_xai_key, has_openai_key, has_webhook_secret, port}` |
 | `POST /session` | `BRIDGE_TOKEN`* | `{}` | `{client_secret, ws_url, expires_at}` (ephemeral xAI realtime token) |
 | `POST /openai/session` | `BRIDGE_TOKEN`* | `{sdp, voice?, with_video?, instructions?}` | `{ok, sdp, session_id}` (GPT-Live WebRTC answer) |
 | `POST /vision` | `BRIDGE_TOKEN`* | `{image_base64, question}` | `{ok, answer}` |
