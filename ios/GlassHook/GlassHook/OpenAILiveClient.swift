@@ -853,6 +853,28 @@ final class OpenAILiveClient: ObservableObject {
         }
     }
 
+    /// Presents a backend `/speak` reply in the GPT-Live voice and keeps it in the session context.
+    /// Returns false when no live session can take it (caller then falls back to iOS TTS).
+    ///
+    /// GPT-Live (gpt-live-1.2) has no `conversation.item.create` / `response.create`; the documented
+    /// client event for "content the model should communicate to the user" is
+    /// `session.commentary.append` (delegation_id null = general session context), the same event
+    /// already used to return delegation results.
+    func relayBackendMessage(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, shouldStayRunning, isRunning, sessionStarted,
+              let dc = dataChannel, dc.readyState == .open else { return false }
+        let content = "[Backend reply — present this naturally and concisely to the user in the same language, "
+            + "without reading this bracketed note]: " + trimmed
+        Self.send([
+            "type": "session.commentary.append",
+            "event_id": UUID().uuidString,
+            "delegation_id": NSNull(),
+            "content": Self.clip(content, 1500),
+        ], on: dc)
+        return true
+    }
+
     private func sendCommentary(delegationID: String, content: String) {
         sendEvent([
             "type": "session.commentary.append",

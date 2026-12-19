@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- iOS app: `speak` events from the bridge (`/speak` -> `GET /events`) are now presented by the active voice session instead of the iOS system voice. With GPT-Live active, the reply is injected with `session.commentary.append` (the GPT-Live event for content the model should tell the user); with Grok Voice active, it is added as a user text item (`conversation.item.create`) followed by `response.create` (deferred until the current response and tool calls finish). The reply is spoken in the session's own natural voice and stays in the conversation context. If no voice session is active, the app falls back to `AVSpeechSynthesizer` as before.
+- iOS app version `1.2.0` (build 5).
+
 - Local CLI brains: a brain in `brains.json` can set `"type": "claude_code"` or `"type": "codex"` to run Claude Code (`claude -p --output-format json`) or Codex (`codex exec`) directly in a project folder (`cwd`) on the bridge machine, instead of forwarding to a webhook. Optional fields: `cli_path`, `permission_mode`, `max_turns`, `allowed_tools`, `speak_reply`, `timeout_sec`.
 - `POST /grokbot` for a CLI brain runs asynchronously and returns immediately with `{ok, queued, brain, brain_name, type, run_id}`.
 - Per-brain session continuity: the CLI `session_id` is stored in `bridge/.brain_sessions.json` and resumed on the next command; "nova sessão" / "new session" / "reset session" starts fresh, and a stale session falls back once to a new one.

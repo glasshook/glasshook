@@ -256,6 +256,17 @@ final class ProactiveAudioManager: NSObject, ObservableObject {
             log.add("🔇 Áudio proativo ignorado (sem fone/óculos Bluetooth)")
             return
         }
+        // Prefer the active realtime voice session so the reply is spoken in GPT-Live's / Grok Voice's
+        // own voice and stays in the conversation context. iOS TTS is only the fallback.
+        let preview = text.count > 60 ? String(text.prefix(59)) + "…" : text
+        if openAI?.relayBackendMessage(text) == true {
+            log.add("🗣️ [GPT-Live] Resposta do backend apresentada na voz da sessão: \(preview)")
+            return
+        }
+        if grok?.relayBackendMessage(text) == true {
+            log.add("🗣️ [Grok Voice] Resposta do backend apresentada na voz da sessão: \(preview)")
+            return
+        }
         speak(text, language: voice)
     }
 

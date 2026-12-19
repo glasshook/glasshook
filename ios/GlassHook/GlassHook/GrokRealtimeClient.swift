@@ -197,6 +197,7 @@ final class GrokRealtimeClient: ObservableObject {
         responseInFlight = false
         pendingTools = 0
         toolOutputs = []
+        backendRelayNeedsResponse = false
         isRunning = true
         status = "ouvindo"
         log.add("🟢 Grok Voice conectado (\(wsURL.host() ?? "xAI"))")
@@ -231,6 +232,7 @@ final class GrokRealtimeClient: ObservableObject {
         responseInFlight = false
         pendingTools = 0
         toolOutputs.removeAll()
+        backendRelayNeedsResponse = false
     }
 
     // MARK: Reconnect
@@ -426,7 +428,8 @@ final class GrokRealtimeClient: ObservableObject {
                 let details = (response["status_details"] as? [String: Any]).map { "\($0)" } ?? ""
                 log.add("⚠️ Resposta falhou \(details)")
             }
-            flushToolOutputsIfReady()
+            let sentToolOutputs = flushToolOutputsIfReady()
+            if !sentToolOutputs { flushBackendRelayIfReady() }
 
         case "error":
             let error = event["error"] as? [String: Any]
@@ -516,10 +519,47 @@ final class GrokRealtimeClient: ObservableObject {
         }
     }
 
+    /// True when a backend reply was added to the conversation while a response (or tool) was in
+    /// flight; the matching response.create is sent once the current response finishes.
+    private var backendRelayNeedsResponse = false
+
+    /// Presents a backend /speak reply in the Grok Voice voice and keeps it in the conversation.
+    /// Returns false when no live session can take it (caller then falls back to iOS TTS).
+    func relayBackendMessage(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, shouldStayRunning, isRunning, let socket,
+              socket.task.state == .running else { return false }
+        let content = "[Backend reply — present this naturally and concisely to the user in the same language, "
+            + "without reading this bracketed note]: " + trimmed
+        socket.send(json: [
+            "type": "conversation.item.create",
+            "item": [
+                "type": "message",
+                "role": "user",
+                "content": [["type": "input_text", "text": content]],
+            ],
+        ])
+        if responseInFlight || pendingTools > 0 || !toolOutputs.isEmpty {
+            // Don't collide with the current response / tool cycle; respond after response.done.
+            backendRelayNeedsResponse = true
+        } else {
+            socket.send(json: ["type": "response.create"])
+        }
+        return true
+    }
+
+    private func flushBackendRelayIfReady() {
+        guard backendRelayNeedsResponse, pendingTools == 0, !responseInFlight,
+              toolOutputs.isEmpty, let socket else { return }
+        backendRelayNeedsResponse = false
+        socket.send(json: ["type": "response.create"])
+    }
+
     /// Send every collected tool output, then exactly one response.create — only once the
     /// current response (and its audio) has finished and no tool is still running.
-    private func flushToolOutputsIfReady() {
-        guard pendingTools == 0, !responseInFlight, !toolOutputs.isEmpty, let socket else { return }
+    @discardableResult
+    private func flushToolOutputsIfReady() -> Bool {
+        guard pendingTools == 0, !responseInFlight, !toolOutputs.isEmpty, let socket else { return false }
         for item in toolOutputs {
             socket.send(json: [
                 "type": "conversation.item.create",
@@ -528,6 +568,7 @@ final class GrokRealtimeClient: ObservableObject {
         }
         toolOutputs.removeAll()
         socket.send(json: ["type": "response.create"])
+        return true
     }
 
     private static func json(_ object: [String: Any]) -> String {
