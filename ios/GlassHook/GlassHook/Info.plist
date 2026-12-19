@@ -91,5 +91,7 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>GlassHook uses the camera on your Meta glasses to capture photos and stream video that you choose to share with the AI assistant.</string>
 </dict>
 </plist>

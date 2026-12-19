@@ -3,3 +3,4 @@
 "NSBluetoothPeripheralUsageDescription" = "O GlassHook usa Bluetooth para se conectar aos seus óculos inteligentes Meta.";
 "NSLocalNetworkUsageDescription" = "O GlassHook acessa a rede local para receber a câmera dos óculos e falar com a bridge do GlassHook.";
 "NSMicrophoneUsageDescription" = "O microfone (dos óculos ou do iPhone) é usado para conversar por voz com o assistente de IA.";
+"NSCameraUsageDescription" = "O GlassHook usa a câmera dos seus óculos Meta para tirar fotos e transmitir vídeo que você escolhe compartilhar com o assistente de IA.";
