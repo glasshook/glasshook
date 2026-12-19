@@ -21,6 +21,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A1000000000000000000F020 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A1000000000000000000F022 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		A1000000000000000000F023 /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		A1000000000000000000F000 /* GlassHook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GlassHook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000F001 /* GlassHookApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassHookApp.swift; sourceTree = "<group>"; };
 		A1000000000000000000F002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -34,7 +37,22 @@
 		A1000000000000000000F010 /* OpenAILiveClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAILiveClient.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
-/* Begin PBXFrameworksBuildPhase section */
+/* Begin PBXVariantGroup section */
+		A1000000000000000000F021 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				A1000000000000000000F022 /* en */,
+				A1000000000000000000F023 /* pt-BR */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin PBXBuildFile section */
+		A1000000000000000000B020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F020 /* Assets.xcassets */; };
+		A1000000000000000000B021 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F021 /* InfoPlist.strings */; };
+
 		A1000000000000000000C002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -69,6 +87,8 @@
 				A1000000000000000000F010 /* OpenAILiveClient.swift */,
 				A1000000000000000000F007 /* Info.plist */,
 				A1000000000000000000F008 /* GlassHook.entitlements */,
+				A1000000000000000000F020 /* Assets.xcassets */,
+				A1000000000000000000F021 /* InfoPlist.strings */,
 			);
 			path = GlassHook;
 			sourceTree = "<group>";
@@ -149,6 +169,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1000000000000000000B020 /* Assets.xcassets in Resources */,
+				A1000000000000000000B021 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -238,13 +260,14 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = GlassHook/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.0.0;
 				META_APP_ID = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.glasshook.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -266,13 +289,14 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = GlassHook/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.2;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.0.0;
 				META_APP_ID = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.glasshook.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -56,17 +56,13 @@
 		<true/>
 	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>O app usa Bluetooth para se conectar aos óculos inteligentes Meta.</string>
+	<string>GlassHook uses Bluetooth to connect to your Meta smart glasses.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>O app usa Bluetooth para se conectar aos óculos inteligentes Meta.</string>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_bonjour._tcp</string>
-	</array>
+	<string>GlassHook uses Bluetooth to connect to your Meta smart glasses.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>O app acessa a rede local para receber a câmera dos óculos e falar com a bridge do GlassHook.</string>
+	<string>GlassHook uses your local network to receive the glasses camera stream and to talk to your GlassHook bridge.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>O microfone (dos óculos ou do iPhone) é usado para conversar com o Grok por voz.</string>
+	<string>The microphone (on your glasses or iPhone) is used for voice conversations with the AI assistant.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -81,10 +77,19 @@
 		<string>bluetooth-peripheral</string>
 	</array>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+		<key>UIImageName</key>
+		<string>LaunchMark</string>
+		<key>UIImageRespectsSafeAreaInsets</key>
+		<true/>
+	</dict>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>

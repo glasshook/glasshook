@@ -1,0 +1,5 @@
+"CFBundleDisplayName" = "GlassHook";
+"NSBluetoothAlwaysUsageDescription" = "GlassHook uses Bluetooth to connect to your Meta smart glasses.";
+"NSBluetoothPeripheralUsageDescription" = "GlassHook uses Bluetooth to connect to your Meta smart glasses.";
+"NSLocalNetworkUsageDescription" = "GlassHook uses your local network to receive the glasses camera stream and to talk to your GlassHook bridge.";
+"NSMicrophoneUsageDescription" = "The microphone (on your glasses or iPhone) is used for voice conversations with the AI assistant.";
