@@ -60,6 +60,7 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 | `bridge/glasses_bridge.py` | Bridge server, Python 3 standard library only (no dependencies), default port 8799 |
 | `bridge/run.sh` | `./run.sh` (foreground), `./run.sh bg`, `./run.sh stop`, `./run.sh status` |
 | `bridge/.env.example` | Configuration template (copy to `.env`) |
+| `bridge/brains.example.json` | Example list of backend brains for Bridge Discovery (copy to `bridge/brains.json`) |
 | `bridge/smoke_test.py` | Offline test: no secrets, no outbound calls |
 | `ios/GlassHook/` | Xcode project (SwiftUI, iOS 17.2+, Meta Wearables DAT SDK 1.2.0, WebRTC) |
 
@@ -68,10 +69,11 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 | Route | Auth | Body | Response |
 |---|---|---|---|
 | `GET /health` | — | — | `{ok, version, has_xai_key, has_openai_key, has_webhook_secret, port}` |
+| `GET /brains` | `BRIDGE_TOKEN`* | — | `{brains: [{id, name, description, default}], default_brain}` (Bridge Discovery) |
 | `POST /session` | `BRIDGE_TOKEN`* | `{}` | `{client_secret, ws_url, expires_at}` (ephemeral xAI realtime token) |
 | `POST /openai/session` | `BRIDGE_TOKEN`* | `{sdp, voice?, with_video?, instructions?}` | `{ok, sdp, session_id}` (GPT-Live WebRTC answer) |
 | `POST /vision` | `BRIDGE_TOKEN`* | `{image_base64, question}` | `{ok, answer}` |
-| `POST /grokbot` | `BRIDGE_TOKEN`* | `{command, context, vision_summary}` | `{ok, status_code}` — forwarded to `WEBHOOK_URL` |
+| `POST /grokbot` | `BRIDGE_TOKEN`* | `{command, context, vision_summary, brain?}` | `{ok, status_code, brain?}` — forwarded to `WEBHOOK_URL` (or the brain's own `webhook_url`) |
 | `POST /log` | `BRIDGE_TOKEN`* | `{text, ts?, source?}` | mirrors app log lines to the bridge log |
 | `GET /events` | `BRIDGE_TOKEN`* | — | Server-Sent Events stream for the app (`connected`, `speak`, keep-alive pings) |
 | `POST /client-status` | `BRIDGE_TOKEN`* | `{client_id, bluetooth_connected, glasses_connected, route_name}` | app reports its audio route |
@@ -81,6 +83,25 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 
 \* Required only when `BRIDGE_TOKEN` is set (send `X-Bridge-Token: <token>` or `Authorization: Bearer <token>`).
 `/speak`, `/status` and `/mcp` always require `Authorization: Bearer <SPEAK_BEARER_TOKEN>` and return 401 if it is not configured.
+
+### Bridge Discovery (brains)
+
+A bridge can offer several backend **brains** (agents or destinations). The iOS app reads them with `GET /brains`, shows a Brain selector, and tells the voice models which brains exist so you can pick one by voice.
+
+```bash
+cp bridge/brains.example.json bridge/brains.json
+curl -s http://YOUR-BRIDGE-HOST:8799/brains
+```
+
+```json
+{"brains": [{"id": "auto", "name": "Auto", "description": "Routes automatically to the default backend.", "default": true}], "default_brain": "auto"}
+```
+
+- `brains.json` is a JSON list of brains, or an object `{"brains": [...]}`. Each brain has `id`, `name`, `description` and optionally `"default": true`. If the file is missing, the bridge returns a single `default` brain.
+- `BRAINS_CONFIG` (environment or `bridge/.env`) can point to a different file. The file is read on every request, so edits apply without a restart.
+- A brain may define its own `webhook_url` and optionally `webhook_secret_env` (the **name** of an environment variable holding that webhook's secret). `POST /grokbot` with `"brain": "<id>"` is then sent to that webhook. Brains without `webhook_url` go to the default `WEBHOOK_URL`, and the forwarded JSON includes `"brain"` and `"brain_name"` so the backend can route.
+- `GET /brains` only returns `id`, `name`, `description` and `default`; `webhook_url`, `webhook_secret_env` and secrets are never exposed.
+- Requests without `"brain"` behave exactly as before.
 
 ### MCP tools
 
@@ -128,6 +149,7 @@ Configuration (`bridge/.env`):
 | `BRIDGE_PORT` | Listen port (default 8799) |
 | `HOST` | Bind address (default `0.0.0.0`) |
 | `ASSISTANT_INSTRUCTIONS` / `ASSISTANT_INSTRUCTIONS_FILE` | Override the GPT-Live system prompt (e.g. language or persona) |
+| `BRAINS_CONFIG` | Path to the brains file for `GET /brains` (default `bridge/brains.json`) |
 
 Never commit `.env`. The bridge never logs secrets.
 

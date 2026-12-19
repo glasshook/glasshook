@@ -4,6 +4,7 @@
 Starts the real BridgeHandler on PORT (default 8799) in a background thread with
 secrets forcibly cleared, exercises the endpoints over real HTTP, then shuts down.
 Never contacts xAI or the agent webhook (all keyed endpoints short-circuit to 503).
+Brain routing is checked with glasses_bridge._post_json stubbed out (captured, not sent).
 
   python3 bridge/smoke_test.py [port]
 """
@@ -11,6 +12,8 @@ Never contacts xAI or the agent webhook (all keyed endpoints short-circuit to 50
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import sys
 import threading
 import urllib.error
@@ -72,6 +75,85 @@ try:
     check("POST /vision (no key) -> 503", s == 503 and j.get("ok") is False, {"status": s, "json": j})
     s, j = call("POST", "/grokbot", {"command": "teste", "context": "", "vision_summary": ""})
     check("POST /grokbot (no secret) -> 503", s == 503 and j.get("ok") is False, {"status": s, "json": j})
+
+    # ---- Bridge Discovery: GET /brains + POST /grokbot {"brain": ...} ----
+    tmpdir = tempfile.mkdtemp(prefix="glasshook-brains-")
+    brains_file = os.path.join(tmpdir, "brains.json")
+    old_brains_env = os.environ.get("BRAINS_CONFIG")
+    os.environ["BRAINS_CONFIG"] = brains_file  # missing file -> fallback
+    s, j = call("GET", "/brains")
+    check(
+        "GET /brains (no brains.json) -> fallback default",
+        s == 200 and j.get("default_brain") == "default" and [b.get("id") for b in j.get("brains", [])] == ["default"],
+        {"status": s, "json": j},
+    )
+    with open(brains_file, "w", encoding="utf-8") as f:
+        json.dump({"brains": [
+            {"id": "auto", "name": "Auto", "description": "Default routing", "default": True},
+            {"id": "coding", "name": "Coding", "description": "Code"},
+            {"id": "custom", "name": "Custom", "description": "Own webhook",
+             "webhook_url": "http://127.0.0.1:9/custom", "webhook_secret_env": "SMOKE_CUSTOM_SECRET"},
+        ]}, f)
+    s, j = call("GET", "/brains")
+    raw = json.dumps(j)
+    check(
+        "GET /brains -> configured brains, default_brain=auto",
+        s == 200 and j.get("default_brain") == "auto"
+        and [b.get("id") for b in j.get("brains", [])] == ["auto", "coding", "custom"]
+        and all(set(b) == {"id", "name", "description", "default"} for b in j.get("brains", [])),
+        {"status": s, "json": j},
+    )
+    check("GET /brains never exposes webhook_url / webhook_secret_env",
+          "webhook_url" not in raw and "webhook_secret_env" not in raw and "SMOKE_CUSTOM_SECRET" not in raw and "127.0.0.1:9" not in raw, raw)
+
+    captured: list = []
+
+    def fake_post(url, payload, bearer, timeout):
+        captured.append({"url": url, "payload": dict(payload), "bearer": bearer})
+        return 200, {"ok": True}
+
+    real_post = gb._post_json
+    gb._post_json = fake_post
+    gb.CONFIG.webhook_secret = "dummy-default-secret"
+    os.environ["SMOKE_CUSTOM_SECRET"] = "dummy-custom-secret"
+    try:
+        s, j = call("POST", "/grokbot", {"command": "sem brain"})
+        p0 = captured[-1] if captured else {}
+        check("POST /grokbot without brain -> default webhook, no brain fields",
+              s == 200 and p0.get("url") == gb.CONFIG.webhook_url and "brain" not in p0.get("payload", {}),
+              {"status": s, "json": j, "captured": p0})
+        s, j = call("POST", "/grokbot", {"command": "pergunta", "brain": "coding"})
+        p1 = captured[-1] if captured else {}
+        check("POST /grokbot brain=coding -> default webhook tagged brain/brain_name",
+              s == 200 and p1.get("url") == gb.CONFIG.webhook_url
+              and p1.get("payload", {}).get("brain") == "coding"
+              and p1.get("payload", {}).get("brain_name") == "Coding" and j.get("brain") == "coding",
+              {"status": s, "json": j, "captured": p1})
+        s, j = call("POST", "/grokbot", {"command": "custom", "brain": "custom"})
+        p2 = captured[-1] if captured else {}
+        check("POST /grokbot brain=custom -> per-brain webhook_url + secret from webhook_secret_env",
+              s == 200 and p2.get("url") == "http://127.0.0.1:9/custom"
+              and p2.get("bearer") == "dummy-custom-secret" and p2.get("payload", {}).get("brain") == "custom",
+              {"status": s, "json": j, "url": p2.get("url"), "brain": p2.get("payload", {}).get("brain")})
+        s, j = call("POST", "/grokbot", {"command": "desconhecido", "brain": "nope"})
+        p3 = captured[-1] if captured else {}
+        check("POST /grokbot unknown brain -> default webhook, brain id forwarded",
+              s == 200 and p3.get("url") == gb.CONFIG.webhook_url and p3.get("payload", {}).get("brain") == "nope",
+              {"status": s, "json": j, "captured": p3})
+    finally:
+        gb._post_json = real_post
+        gb.CONFIG.webhook_secret = ""
+        os.environ.pop("SMOKE_CUSTOM_SECRET", None)
+        if old_brains_env is None:
+            os.environ.pop("BRAINS_CONFIG", None)
+        else:
+            os.environ["BRAINS_CONFIG"] = old_brains_env
+        try:
+            os.remove(brains_file)
+            os.rmdir(tmpdir)
+        except OSError:
+            pass
+
     s, j = call("GET", "/nope")
     check("GET /nope -> 404", s == 404, {"status": s, "json": j})
 

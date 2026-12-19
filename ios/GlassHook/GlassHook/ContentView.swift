@@ -14,6 +14,7 @@ struct ContentView: View {
     /// Voice provider: "grok" (Grok Voice, xAI WebSocket) or "openai" (GPT-Live-1.2, WebRTC + live video).
     @AppStorage("voiceProvider") private var voiceProvider = VoiceProvider.grok.rawValue
     @AppStorage(ProactiveAudioManager.onlyBluetoothKey) private var onlySpeakOnBluetooth = true
+    @ObservedObject private var brainStore = BrainStore.shared
     @State private var testingBridge = false
     @State private var testingVision = false
     @State private var didAutoStartVoice = false
@@ -38,7 +39,11 @@ struct ContentView: View {
             .task {
                 // Proactive audio runs regardless of Grok Voice.
                 proactive.start()
+                await brainStore.refresh(bridge: bridge)
                 await autoStartVoiceIfNeeded()
+            }
+            .onChange(of: bridgeURL) { _, _ in
+                Task { await brainStore.refresh(bridge: bridge) }
             }
             .onChange(of: onlySpeakOnBluetooth) { _, _ in proactive.postStatus() }
             .onChange(of: voiceProvider) { old, new in
@@ -134,6 +139,26 @@ struct ContentView: View {
                 .disabled(testingVision)
             }
             .buttonStyle(.bordered)
+            if brainStore.discoveryAvailable, !brainStore.brains.isEmpty {
+                Picker(selection: Binding(
+                    get: { brainStore.selectedID },
+                    set: { brainStore.select($0) }
+                )) {
+                    ForEach(brainStore.brains) { brain in
+                        Text(brain.name).tag(brain.id)
+                    }
+                } label: {
+                    Label("Cérebro", systemImage: "brain")
+                }
+                .pickerStyle(.menu)
+                .font(.subheadline)
+                if let selected = brainStore.brains.first(where: { $0.id == brainStore.selectedID }),
+                   !selected.description.isEmpty {
+                    Text(selected.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -289,9 +314,11 @@ struct ContentView: View {
         defer { testingBridge = false }
         do {
             let h = try await bridge.health()
+            await brainStore.refresh(bridge: bridge)
             log.add("✅ Bridge OK — xAI key: \(h.has_xai_key == true ? "sim" : "NÃO"), "
                 + "webhook secret: \(h.has_webhook_secret == true ? "sim" : "NÃO"), "
-                + "OpenAI key: \(h.has_openai_key == true ? "sim" : "NÃO"), porta \(h.port ?? 0)")
+                + "OpenAI key: \(h.has_openai_key == true ? "sim" : "NÃO"), porta \(h.port ?? 0)"
+                + (brainStore.discoveryAvailable ? ", cérebros: \(brainStore.brains.count)" : ""))
         } catch {
             log.add("⚠️ Bridge: \(error.localizedDescription)")
         }

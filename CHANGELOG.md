@@ -6,9 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
 ### Added
 
-- `VERSION` file at the repository root (`1.0.0`).
+- Bridge Discovery: `GET /brains` returns the configured backend "brains" (`id`, `name`, `description`, `default`) and `default_brain`, loaded from `bridge/brains.json` (path configurable with `BRAINS_CONFIG`; falls back to a single `default` brain). Webhook URLs and secret names are never exposed.
+- `bridge/brains.example.json` with an `auto` default plus `home-assistant`, `coding` and `custom` example brains.
+- `POST /grokbot` accepts an optional `"brain"` id: brains that define their own `webhook_url` (and optional `webhook_secret_env`) are routed there; other brains go to the default webhook with `"brain"` and `"brain_name"` added to the forwarded payload.
+- iOS app: discovers brains from the bridge (older 1.0.0 bridges without `/brains` keep working), shows a compact Brain selector, remembers the selected brain, sends `"brain"` with `POST /grokbot`, lets the Grok Voice `grokbot_action` tool pick a brain by voice, and adds the available brains and the selected brain to the Grok Voice and GPT-Live session prompts.
+- iOS app version `1.1.0` (build 4).
+- `VERSION` file at the repository root.
 - `VERSIONING.md` describing the unified versioning policy for the iOS app, bridge, and website.
 - `CHANGELOG.md`.
 - Bridge `GET /health` now includes a `"version"` field read from `VERSION`.
@@ -28,5 +35,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - iOS app launch crash when no bridge URL is configured (empty candidate list).
 
-[Unreleased]: https://github.com/glasshook/glasshook/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/glasshook/glasshook/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/glasshook/glasshook/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/glasshook/glasshook/releases/tag/v1.0.0

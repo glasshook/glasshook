@@ -1,0 +1,27 @@
+{
+  "brains": [
+    {
+      "id": "auto",
+      "name": "Auto",
+      "description": "Routes automatically to the default backend.",
+      "default": true
+    },
+    {
+      "id": "home-assistant",
+      "name": "Home Assistant",
+      "description": "Smart home automations, lights, climate and media devices."
+    },
+    {
+      "id": "coding",
+      "name": "Coding",
+      "description": "Software engineering tasks, code review and repositories."
+    },
+    {
+      "id": "custom",
+      "name": "Custom",
+      "description": "Your own backend. Add webhook_url (and optional webhook_secret_env) to route this brain to a different webhook.",
+      "webhook_url": "",
+      "webhook_secret_env": "CUSTOM_WEBHOOK_SECRET"
+    }
+  ]
+}

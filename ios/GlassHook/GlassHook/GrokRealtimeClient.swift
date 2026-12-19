@@ -85,6 +85,14 @@ final class GrokRealtimeClient: ObservableObject {
     If a tool fails, explain the problem in one sentence.
     """
 
+    /// Base prompt plus the brains discovered from the bridge (empty on older bridges).
+    static func instructionsWithBrains() -> String {
+        let brains = BrainStore.shared.promptContext()
+        guard !brains.isEmpty else { return instructions }
+        return instructions + "\n\n" + brains + "\n"
+            + "When calling grokbot_action and the user named a brain, pass its id in the brain argument."
+    }
+
     // MARK: Lifecycle
 
     func toggle(bridge: BridgeClient?) async {
@@ -171,6 +179,8 @@ final class GrokRealtimeClient: ObservableObject {
         task.resume()
         receiveTask = Task { [weak self] in await self?.receiveLoop(task) }
 
+        await BrainStore.shared.refresh(bridge: bridge)
+        guard shouldStayRunning else { throw ConnectFailure.cancelled }
         socket.send(json: sessionUpdate())
 
         let audio = RealtimeAudioIO()
@@ -287,7 +297,7 @@ final class GrokRealtimeClient: ObservableObject {
             "type": "session.update",
             "session": [
                 "voice": voice,
-                "instructions": Self.instructions,
+                "instructions": Self.instructionsWithBrains(),
                 "turn_detection": ["type": "server_vad"],
                 "audio": [
                     "input": [
@@ -326,6 +336,10 @@ final class GrokRealtimeClient: ObservableObject {
                                 "context": [
                                     "type": "string",
                                     "description": "Contexto adicional opcional (conversa, o que foi visto, etc.).",
+                                ],
+                                "brain": [
+                                    "type": "string",
+                                    "description": "Opcional: id do cérebro/brain de backend citado pelo usuário (veja a lista nas instruções). Omita para usar o cérebro selecionado no app.",
                                 ],
                             ],
                             "required": ["command"],
@@ -439,13 +453,14 @@ final class GrokRealtimeClient: ObservableObject {
         let question = args["question"] as? String
         let command = args["command"] as? String
         let context = args["context"] as? String ?? ""
+        let brain = args["brain"] as? String
         Task {
             let output: String
             switch name {
             case "inspect_view":
                 output = await inspectView(question: question ?? "O que aparece nesta imagem?")
             case "grokbot_action":
-                output = await grokbotAction(command: command ?? "", context: context)
+                output = await grokbotAction(command: command ?? "", context: context, brain: brain)
             default:
                 output = Self.json(["ok": false, "error": "ferramenta desconhecida: \(name)"])
             }
@@ -481,12 +496,14 @@ final class GrokRealtimeClient: ObservableObject {
         }
     }
 
-    private func grokbotAction(command: String, context: String) async -> String {
+    private func grokbotAction(command: String, context: String, brain voiceBrain: String? = nil) async -> String {
         guard !command.isEmpty else { return Self.json(["ok": false, "error": "comando vazio"]) }
         log.add("🤖➡️ Agente: \(command)")
         guard let bridge else { return Self.json(["ok": false, "error": "bridge não configurada"]) }
         do {
-            let result = try await bridge.grokbot(command: command, context: context, visionSummary: lastVisionSummary)
+            let brain = BrainStore.shared.brainForRequest(voice: voiceBrain)
+            if let brain { log.add("🧠 Brain: \(brain)") }
+            let result = try await bridge.grokbot(command: command, context: context, visionSummary: lastVisionSummary, brain: brain)
             log.add("🤖➡️ Agente respondeu HTTP \(result.status_code ?? 0)")
             return Self.json([
                 "ok": result.ok,

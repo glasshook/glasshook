@@ -321,7 +321,13 @@ final class OpenAILiveClient: ObservableObject {
 
         let answer: (sdp: String, sessionId: String)
         do {
-            answer = try await bridge.createOpenAISession(sdp: localSDP, voice: voice, withVideo: hasVideo)
+            await BrainStore.shared.refresh(bridge: bridge)
+            let brainContext = BrainStore.shared.promptContext()
+            answer = try await bridge.createOpenAISession(
+                sdp: localSDP, voice: voice, withVideo: hasVideo,
+                instructions: brainContext.isEmpty ? nil
+                    : brainContext + "\nWhen the user names a brain, keep that name in the delegated request."
+            )
         } catch {
             throw LiveError.offer("/openai/session: \(error.localizedDescription)")
         }
@@ -830,7 +836,10 @@ final class OpenAILiveClient: ObservableObject {
         Task {
             let content: String
             do {
-                let result = try await bridge.grokbot(command: command, context: context, visionSummary: visionSummary)
+                // GPT-Live delegation has no tool arguments: detect a brain named in the user's request.
+                let brain = BrainStore.shared.brainForRequest(voice: BrainStore.shared.brainMentioned(in: command))
+                if let brain { log.add("🧠 Brain: \(brain)") }
+                let result = try await bridge.grokbot(command: command, context: context, visionSummary: visionSummary, brain: brain)
                 log.add("🤖➡️ Agente respondeu HTTP \(result.status_code ?? 0)")
                 content = result.ok
                     ? "O agente recebeu o pedido \"\(Self.clip(command, 200))\" e está executando agora. Ainda não há confirmação de conclusão; diga que está em andamento."

@@ -7,7 +7,8 @@ Endpoints
   GET  /health   -> {"ok": true, "version": str, "has_xai_key": bool, "has_webhook_secret": bool, "port": int}
   POST /session  -> ephemeral realtime client secret (XAI_API_KEY stays on this machine)
   POST /vision   -> {"image_base64", "question"} -> grok-4.7 /v1/responses -> {"answer"}
-  POST /grokbot  -> {"command", "context", "vision_summary"} -> agent webhook (WEBHOOK_URL)
+  POST /grokbot  -> {"command", "context", "vision_summary", "brain"?} -> agent webhook (WEBHOOK_URL or per-brain)
+  GET  /brains   -> {"brains": [{id, name, description, default}], "default_brain"} (from brains.json)
   POST /log      -> {"text", "ts"?, "source"?} -> mirrored to bridge.log as "[ios-log] ..."
   POST /openai/session -> {"sdp", "voice"?, "with_video"?, "instructions"?} -> OpenAI Live
                     (gpt-live-1.2, WebRTC) SDP exchange; OPENAI_API_KEY stays on this machine
@@ -27,6 +28,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import queue
 import select
 import socket
@@ -147,6 +149,88 @@ class Config:
 
 
 CONFIG = Config()
+
+
+# --------------------------------------------------------------------------- brains (Bridge Discovery)
+# brains.json lists the backend "brains" the iOS app can offer in a selector and describe to the
+# voice models. Only id/name/description/default are ever exposed; webhook_url and
+# webhook_secret_env (optional per-brain routing) stay on this machine.
+DEFAULT_BRAINS_PATH = HERE / "brains.json"
+FALLBACK_BRAINS = [{"id": "default", "name": "Default", "description": "Default webhook backend", "default": True}]
+_BRAIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
+
+
+def _brains_path() -> Path:
+    configured = os.environ.get("BRAINS_CONFIG", "").strip()
+    if not configured:
+        configured = _parse_env_file(ENV_FILE).get("BRAINS_CONFIG", "").strip()
+    return Path(configured).expanduser() if configured else DEFAULT_BRAINS_PATH
+
+
+def _clean_brain(item) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    bid = item.get("id")
+    if not isinstance(bid, str) or not _BRAIN_ID_RE.match(bid.strip()):
+        return None
+    bid = bid.strip()
+    name = item.get("name")
+    desc = item.get("description")
+    out = {
+        "id": bid,
+        "name": name.strip()[:80] if isinstance(name, str) and name.strip() else bid,
+        "description": " ".join(desc.split())[:300] if isinstance(desc, str) else "",
+        "default": item.get("default") is True,
+    }
+    url = item.get("webhook_url")
+    if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
+        out["_webhook_url"] = url.strip()
+        sec = item.get("webhook_secret_env")
+        if isinstance(sec, str) and sec.strip():
+            out["_webhook_secret_env"] = sec.strip()
+    return out
+
+
+def load_brains() -> list[dict]:
+    """Load brains.json (a list, or {"brains": [...]}). Falls back to a single 'default' brain."""
+    path = _brains_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = None
+    except (OSError, ValueError) as e:
+        print(f"warning: could not read brains config {path.name}: {type(e).__name__}; using fallback", flush=True)
+        data = None
+    if isinstance(data, dict):
+        data = data.get("brains")
+    brains: list[dict] = []
+    seen: set[str] = set()
+    for item in data if isinstance(data, list) else []:
+        b = _clean_brain(item)
+        if b and b["id"] not in seen:
+            seen.add(b["id"])
+            brains.append(b)
+    if not brains:
+        brains = [dict(b) for b in FALLBACK_BRAINS]
+    defaults = [b for b in brains if b["default"]]
+    chosen = defaults[0] if defaults else brains[0]
+    for b in brains:
+        b["default"] = b is chosen
+    return brains
+
+
+def _public_brain(b: dict) -> dict:
+    return {"id": b["id"], "name": b["name"], "description": b["description"], "default": b["default"]}
+
+
+def brains_payload() -> dict:
+    brains = load_brains()
+    default_id = next(b["id"] for b in brains if b["default"])
+    return {"brains": [_public_brain(b) for b in brains], "default_brain": default_id}
+
+
+def _env_secret(name: str) -> str:
+    return _parse_env_file(ENV_FILE).get(name, "") or os.environ.get(name, "")
 
 
 # --------------------------------------------------------------------------- upstream
@@ -318,10 +402,6 @@ def handle_vision(body: dict) -> tuple[int, dict]:
 
 
 def handle_grokbot(body: dict) -> tuple[int, dict]:
-    if not CONFIG.webhook_secret:
-        return 503, {"ok": False, "error": "WEBHOOK_SECRET not configured"}
-    if not CONFIG.webhook_url:
-        return 503, {"ok": False, "error": "WEBHOOK_URL not configured"}
     command = body.get("command")
     if not isinstance(command, str) or not command.strip():
         return 400, {"ok": False, "error": "command is required"}
@@ -331,9 +411,35 @@ def handle_grokbot(body: dict) -> tuple[int, dict]:
         "vision_summary": str(body.get("vision_summary") or ""),
         "source": "glasshook-ios",
     }
-    status, _resp = _post_json(CONFIG.webhook_url, payload, CONFIG.webhook_secret, timeout=15)
+    target_url = CONFIG.webhook_url
+    target_secret = CONFIG.webhook_secret
+    brain_id = body.get("brain")
+    routed_brain = None
+    if isinstance(brain_id, str) and brain_id.strip():
+        brain_id = brain_id.strip()[:64]
+        brains = load_brains()
+        match = next((b for b in brains if b["id"] == brain_id), None)
+        if match is None:
+            # tolerate the display name (voice models may pass it instead of the id)
+            match = next((b for b in brains if b["name"].lower() == brain_id.lower()), None)
+        if match is not None and match.get("_webhook_url"):
+            target_url = match["_webhook_url"]
+            env_name = match.get("_webhook_secret_env")
+            if env_name:
+                target_secret = _env_secret(env_name)
+            routed_brain = match
+        # Brains without their own webhook go to the default webhook, tagged with the brain.
+        payload["brain"] = match["id"] if match else brain_id
+        payload["brain_name"] = match["name"] if match else ""
+    if not target_secret:
+        return 503, {"ok": False, "error": "WEBHOOK_SECRET not configured" if routed_brain is None else "brain webhook secret not configured"}
+    if not target_url:
+        return 503, {"ok": False, "error": "WEBHOOK_URL not configured"}
+    status, _resp = _post_json(target_url, payload, target_secret, timeout=15)
     ok = 200 <= status < 300
     out: dict = {"ok": ok, "status_code": status}
+    if "brain" in payload:
+        out["brain"] = payload["brain"]
     if not ok:
         out["error"] = f"webhook HTTP {status}"
     return 200 if ok else 502, out
@@ -932,6 +1038,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "port": CONFIG.port,
                 },
             )
+            return
+        if path == "/brains":
+            if not self._authorized():
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            self._send_json(200, brains_payload())
             return
         if path == "/events":
             self._handle_events()

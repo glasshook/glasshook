@@ -106,6 +106,8 @@ struct BridgeClient: Sendable {
         let sdp: String
         let voice: String?
         let with_video: Bool
+        /// Extra instructions appended by the bridge to the GPT-Live system prompt (max 2000 chars).
+        let instructions: String?
     }
 
     struct Vision: Decodable, Sendable {
@@ -153,8 +155,9 @@ struct BridgeClient: Sendable {
 
     /// POST /openai/session: exchanges a WebRTC SDP offer for OpenAI Live's answer (gpt-live-1.2).
     /// The OpenAI key stays on the bridge host; only the SDP answer and session id come back.
-    func createOpenAISession(sdp: String, voice: String?, withVideo: Bool) async throws -> (sdp: String, sessionId: String) {
-        let body = OpenAISessionRequest(sdp: sdp, voice: voice, with_video: withVideo)
+    func createOpenAISession(sdp: String, voice: String?, withVideo: Bool, instructions: String? = nil) async throws -> (sdp: String, sessionId: String) {
+        let body = OpenAISessionRequest(sdp: sdp, voice: voice, with_video: withVideo,
+                                        instructions: (instructions?.isEmpty ?? true) ? nil : instructions)
         let s: OpenAISession = try await request("POST", "/openai/session", body: body, timeout: 30)
         guard let answer = s.sdp, !answer.isEmpty else { throw BridgeError.missingField("sdp") }
         return (answer, s.session_id ?? "")
@@ -167,9 +170,15 @@ struct BridgeClient: Sendable {
         return answer
     }
 
-    func grokbot(command: String, context: String, visionSummary: String) async throws -> GrokBot {
-        let body = ["command": command, "context": context, "vision_summary": visionSummary]
+    func grokbot(command: String, context: String, visionSummary: String, brain: String? = nil) async throws -> GrokBot {
+        var body = ["command": command, "context": context, "vision_summary": visionSummary]
+        if let brain, !brain.isEmpty { body["brain"] = brain }
         return try await request("POST", "/grokbot", body: body, timeout: 25)
+    }
+
+    /// GET /brains (Bridge Discovery). Older bridges answer 404, which surfaces as BridgeError.http(404, …).
+    func brains() async throws -> BrainsResponse {
+        try await request("GET", "/brains", body: Optional<[String: String]>.none, timeout: 8)
     }
 
     /// Fire-and-forget remote log line; short timeout, same primary + fallback routing, errors ignored.
@@ -242,5 +251,163 @@ struct BridgeClient: Sendable {
             return try JSONDecoder().decode(Response.self, from: data)
         }
         throw lastError
+    }
+}
+
+// MARK: - Bridge Discovery (brains)
+
+/// One backend "brain" advertised by the bridge (GET /brains). Never carries webhook URLs or secrets.
+struct Brain: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let description: String
+    let isDefault: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, description
+        case isDefault = "default"
+    }
+
+    init(id: String, name: String, description: String = "", isDefault: Bool = false) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.isDefault = isDefault
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? id
+        description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+        isDefault = (try? c.decodeIfPresent(Bool.self, forKey: .isDefault)) ?? false
+    }
+}
+
+struct BrainsResponse: Decodable, Sendable {
+    let brains: [Brain]
+    let default_brain: String?
+}
+
+/// Brains discovered from the bridge + the brain selected in the UI (persisted in UserDefaults).
+/// Thread-safe: read by the voice clients when a session starts or a delegated action is sent.
+final class BrainStore: ObservableObject, @unchecked Sendable {
+    static let shared = BrainStore()
+    static let selectedKey = "selectedBrainID"
+
+    @Published private(set) var brains: [Brain] = []
+    /// False when the bridge has no GET /brains (older 1.0.0 bridge) or could not be reached.
+    @Published private(set) var discoveryAvailable = false
+    @Published private(set) var selectedID: String = UserDefaults.standard.string(forKey: BrainStore.selectedKey) ?? ""
+
+    private let lock = NSLock()
+    private var _brains: [Brain] = []
+    private var _available = false
+
+    private init() {}
+
+    /// GET /brains on the configured bridge. 404 / errors from older bridges degrade gracefully
+    /// (no selector, no "brain" sent).
+    func refresh(bridge: BridgeClient?) async {
+        guard let bridge else { apply([], available: false, defaultID: nil); return }
+        do {
+            let r = try await bridge.brains()
+            apply(r.brains.filter { !$0.id.isEmpty }, available: true, defaultID: r.default_brain)
+        } catch {
+            apply([], available: false, defaultID: nil)
+        }
+    }
+
+    private func apply(_ list: [Brain], available: Bool, defaultID: String?) {
+        lock.lock()
+        _brains = list
+        _available = available && !list.isEmpty
+        lock.unlock()
+        let publish = {
+            self.brains = list
+            self.discoveryAvailable = available && !list.isEmpty
+            let saved = UserDefaults.standard.string(forKey: Self.selectedKey) ?? ""
+            if !list.isEmpty {
+                if list.contains(where: { $0.id == saved }) {
+                    self.selectedID = saved
+                } else {
+                    let fallback = defaultID.flatMap { d in list.contains(where: { $0.id == d }) ? d : nil }
+                        ?? list.first(where: { $0.isDefault })?.id ?? list[0].id
+                    self.selectedID = fallback
+                    UserDefaults.standard.set(fallback, forKey: Self.selectedKey)
+                }
+            }
+        }
+        if Thread.isMainThread { publish() } else { DispatchQueue.main.async(execute: publish) }
+    }
+
+    func select(_ id: String) {
+        selectedID = id
+        UserDefaults.standard.set(id, forKey: Self.selectedKey)
+    }
+
+    private func snapshot() -> (brains: [Brain], available: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        return (_brains, _available)
+    }
+
+    /// Brain id to send with POST /grokbot. A brain named by voice (id or name, case-insensitive)
+    /// wins; otherwise the brain selected in the UI. nil when discovery is unavailable.
+    func brainForRequest(voice: String?) -> String? {
+        let (list, available) = snapshot()
+        guard available else { return nil }
+        if let v = voice?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            if let m = Self.match(v, in: list, exactOnly: true) { return m.id }
+            return String(v.prefix(64))  // let the bridge resolve it (unknown -> default webhook)
+        }
+        let saved = UserDefaults.standard.string(forKey: Self.selectedKey) ?? ""
+        if !saved.isEmpty, list.contains(where: { $0.id == saved }) { return saved }
+        return list.first(where: { $0.isDefault })?.id ?? list.first?.id
+    }
+
+    /// For providers without tool arguments (GPT-Live delegation): find a brain named in the utterance.
+    func brainMentioned(in text: String) -> String? {
+        let (list, available) = snapshot()
+        guard available, !text.isEmpty else { return nil }
+        return Self.match(text, in: list, exactOnly: false)?.id
+    }
+
+    private static func fold(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
+    }
+
+    private static func match(_ text: String, in list: [Brain], exactOnly: Bool) -> Brain? {
+        let t = fold(text)
+        if let m = list.first(where: { fold($0.id) == t || fold($0.name) == t }) { return m }
+        if exactOnly { return nil }
+        // Whole-word mention of an id or name; prefer the longest match. Short ids (< 4 chars) are ignored.
+        var best: (Brain, Int)?
+        for b in list {
+            for key in [b.id, b.name] {
+                let k = fold(key).trimmingCharacters(in: .whitespaces)
+                guard k.count >= 4 else { continue }
+                let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: k) + "(?![\\p{L}\\p{N}])"
+                if t.range(of: pattern, options: .regularExpression) != nil, k.count > (best?.1 ?? 0) {
+                    best = (b, k.count)
+                }
+            }
+        }
+        return best?.0
+    }
+
+    /// Concise brain summary injected into the realtime session prompts (Grok Voice and GPT-Live).
+    func promptContext() -> String {
+        let (list, available) = snapshot()
+        guard available else { return "" }
+        let selected = brainForRequest(voice: nil) ?? ""
+        var lines = ["Backend brains available through the bridge (use the id):"]
+        for b in list.prefix(20) {
+            let desc = b.description.isEmpty ? "" : " — " + String(b.description.prefix(140))
+            lines.append("- " + b.id + ": " + b.name + desc)
+        }
+        if !selected.isEmpty { lines.append("Currently selected brain: " + selected + ".") }
+        lines.append("When the user names a brain (e.g. \"ask Coding\", \"fala com a Abby\"), send the request to that brain; "
+            + "otherwise use the selected brain. Do not mention brain ids unless asked.")
+        return lines.joined(separator: "\n")
     }
 }
