@@ -6,7 +6,7 @@ const steps = [
     n: "01",
     title: "Run the bridge",
     desc: "Python 3.9+, standard library only. Default port 8799.",
-    code: ["git clone https://github.com/aacodex401/glasshook.git", "cd glasshook/bridge", "cp .env.example .env", "./run.sh bg", "curl http://127.0.0.1:8799/health"],
+    code: ["git clone https://github.com/glasshook/glasshook.git", "cd glasshook/bridge", "cp .env.example .env", "./run.sh bg", "curl http://127.0.0.1:8799/health"],
   },
   {
     n: "02",

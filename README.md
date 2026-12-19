@@ -105,7 +105,7 @@ curl -s http://YOUR-BRIDGE-HOST:8799/mcp \
 Requirements: Python 3.9+ (standard library only).
 
 ```bash
-git clone https://github.com/aacodex401/glasshook.git
+git clone https://github.com/glasshook/glasshook.git
 cd glasshook/bridge
 cp .env.example .env && chmod 600 .env
 $EDITOR .env          # fill in XAI_API_KEY and/or OPENAI_API_KEY, optional webhook + tokens

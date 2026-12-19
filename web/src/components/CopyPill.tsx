@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { CheckIcon, CopyIcon } from "./icons";
 
-export const CLONE_CMD = "git clone https://github.com/aacodex401/glasshook.git";
+export const CLONE_CMD = "git clone https://github.com/glasshook/glasshook.git";
 
 export function CopyPill({ command = CLONE_CMD, display }: { command?: string; display?: string }) {
   const [copied, setCopied] = useState(false);

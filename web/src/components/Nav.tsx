@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { GithubIcon } from "./icons";
 
-export const REPO_URL = "https://github.com/aacodex401/glasshook";
+export const REPO_URL = "https://github.com/glasshook/glasshook";
 
 const links = [
   { href: "#architecture", label: "Architecture" },
