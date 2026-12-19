@@ -8,7 +8,9 @@ Endpoints
   POST /session  -> ephemeral realtime client secret (XAI_API_KEY stays on this machine)
   POST /vision   -> {"image_base64", "question"} -> grok-4.7 /v1/responses -> {"answer"}
   POST /grokbot  -> {"command", "context", "vision_summary", "brain"?} -> agent webhook (WEBHOOK_URL or per-brain)
-  GET  /brains   -> {"brains": [{id, name, description, default}], "default_brain"} (from brains.json)
+  GET  /brains   -> {"brains": [{id, name, description, default, type}], "default_brain"} (from brains.json)
+  GET  /runs     -> recent local CLI brain runs (ring buffer, newest first)
+  GET  /runs/<id> -> one local CLI brain run (status, session_id, result, spoken)
   POST /log      -> {"text", "ts"?, "source"?} -> mirrored to bridge.log as "[ios-log] ..."
   POST /openai/session -> {"sdp", "voice"?, "with_video"?, "instructions"?} -> OpenAI Live
                     (gpt-live-1.2, WebRTC) SDP exchange; OPENAI_API_KEY stays on this machine
@@ -25,8 +27,13 @@ Secrets are never printed, logged or echoed back to clients.
 
 from __future__ import annotations
 
+import collections
 import hmac
 import json
+import shutil
+import signal
+import subprocess
+import tempfile
 import os
 import re
 import queue
@@ -46,12 +53,15 @@ DEFAULT_VERSION = "1.0.0"
 
 
 def _load_version() -> str:
-    """Read VERSION from the repository root (parent of bridge/); fall back if missing."""
-    try:
-        value = (HERE.parent / "VERSION").read_text(encoding="utf-8").strip()
-    except OSError:
-        return DEFAULT_VERSION
-    return value or DEFAULT_VERSION
+    """Read VERSION from the repository root (parent of bridge/), or next to the bridge; fall back if missing."""
+    for candidate in (HERE.parent / "VERSION", HERE / "VERSION"):
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return DEFAULT_VERSION
 
 
 BRIDGE_VERSION = _load_version()
@@ -188,6 +198,21 @@ def _clean_brain(item) -> dict | None:
         sec = item.get("webhook_secret_env")
         if isinstance(sec, str) and sec.strip():
             out["_webhook_secret_env"] = sec.strip()
+    btype = item.get("type")
+    btype = btype.strip().lower() if isinstance(btype, str) and btype.strip() else "webhook"
+    out["_type"] = btype
+    if btype in CLI_BRAIN_TYPES:
+        cwd = item.get("cwd")
+        out["_cwd"] = str(Path(cwd.strip()).expanduser()) if isinstance(cwd, str) and cwd.strip() else ""
+        cli = item.get("cli_path")
+        out["_cli_path"] = cli.strip() if isinstance(cli, str) else ""
+        pm = item.get("permission_mode")
+        out["_permission_mode"] = pm.strip() if isinstance(pm, str) and pm.strip() else "default"
+        out["_max_turns"] = _pos_int(item.get("max_turns"), 8, 1, 200)
+        tools = item.get("allowed_tools")
+        out["_allowed_tools"] = [t.strip() for t in tools if isinstance(t, str) and t.strip()] if isinstance(tools, list) else []
+        out["_speak_reply"] = item.get("speak_reply") is not False
+        out["_timeout_sec"] = _pos_int(item.get("timeout_sec"), 180, 5, 3600)
     return out
 
 
@@ -220,7 +245,9 @@ def load_brains() -> list[dict]:
 
 
 def _public_brain(b: dict) -> dict:
-    return {"id": b["id"], "name": b["name"], "description": b["description"], "default": b["default"]}
+    # Never expose cwd, cli_path, webhook_url, secret names or other private config.
+    return {"id": b["id"], "name": b["name"], "description": b["description"], "default": b["default"],
+            "type": b.get("_type", "webhook")}
 
 
 def brains_payload() -> dict:
@@ -401,6 +428,398 @@ def handle_vision(body: dict) -> tuple[int, dict]:
     return 200, {"ok": True, "answer": answer}
 
 
+
+# --------------------------------------------------------------------------- local CLI brains (claude_code / codex)
+# A brain may declare "type": "claude_code" or "codex" to run a local coding CLI in a project
+# folder ("cwd") instead of forwarding to a webhook. Runs are asynchronous: POST /grokbot
+# queues the run and returns immediately; progress/results are readable via GET /runs.
+# Per-brain CLI session ids are kept in memory and in .brain_sessions.json next to the bridge.
+CLI_BRAIN_TYPES = ("claude_code", "codex")
+BRAIN_SESSIONS_PATH = HERE / ".brain_sessions.json"
+RUNS_MAX = 30
+CLI_RESULT_MAX_CHARS = 20000
+SPOKEN_SUMMARY_MAX_CHARS = 320
+_NEW_SESSION_RE = re.compile(
+    r"\b(nova sess[aã]o|new session|reset session|resetar sess[aã]o|reiniciar sess[aã]o|sess[aã]o nova)\b",
+    re.IGNORECASE,
+)
+_RUNS: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
+_RUNS_LOCK = threading.Lock()
+_SESSIONS_LOCK = threading.Lock()
+_BRAIN_LOCKS: dict[str, threading.Lock] = {}
+_BRAIN_LOCKS_GUARD = threading.Lock()
+_CLI_ENV_DROP = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
+
+
+def _brain_lock(brain_id: str) -> threading.Lock:
+    with _BRAIN_LOCKS_GUARD:
+        lock = _BRAIN_LOCKS.get(brain_id)
+        if lock is None:
+            lock = _BRAIN_LOCKS[brain_id] = threading.Lock()
+        return lock
+
+
+def _pos_int(value, default: int, lo: int = 1, hi: int = 3600) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return n if lo <= n <= hi else default
+
+
+def _load_sessions() -> dict:
+    try:
+        data = json.loads(BRAIN_SESSIONS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _get_session(brain_id: str) -> str:
+    with _SESSIONS_LOCK:
+        sid = _load_sessions().get(brain_id)
+    return sid if isinstance(sid, str) else ""
+
+
+def _set_session(brain_id: str, sid: str) -> None:
+    with _SESSIONS_LOCK:
+        data = _load_sessions()
+        if sid:
+            data[brain_id] = sid
+        else:
+            data.pop(brain_id, None)
+        tmp = BRAIN_SESSIONS_PATH.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, BRAIN_SESSIONS_PATH)
+        except OSError as e:
+            _log_line(f"[brain-run] could not persist sessions: {type(e).__name__}")
+
+
+def _find_cli(kind: str, cli_path: str) -> str:
+    if cli_path:
+        return str(Path(cli_path).expanduser())
+    found = shutil.which(kind)
+    if found:
+        return found
+    for cand in (f"/opt/homebrew/bin/{kind}", Path.home() / ".local" / "bin" / kind,
+                 f"/usr/local/bin/{kind}", Path.home() / ".npm-global" / "bin" / kind):
+        if Path(cand).exists():
+            return str(cand)
+    return ""
+
+
+def _cli_env() -> dict:
+    env = dict(os.environ)
+    for k in _CLI_ENV_DROP:
+        env.pop(k, None)
+    extra = [str(Path.home() / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    env["PATH"] = os.pathsep.join([env.get("PATH", "")] + extra).strip(os.pathsep)
+    env.setdefault("NO_COLOR", "1")
+    return env
+
+
+def _run_proc(argv: list[str], cwd: str, timeout: float) -> tuple[int | None, str, str, bool]:
+    """Run argv without a TTY. Returns (returncode, stdout, stderr, timed_out)."""
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=cwd, env=_cli_env(), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            errors="replace", start_new_session=True,
+        )
+    except OSError as e:
+        return None, "", f"could not start {Path(argv[0]).name}: {type(e).__name__}: {e}", False
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out or "", err or "", False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        out, err = proc.communicate()
+        return proc.returncode, out or "", err or "", True
+
+
+def _parse_json_objects(text: str) -> list[dict]:
+    objs: list[dict] = []
+    text = (text or "").strip()
+    if not text:
+        return objs
+    try:
+        whole = json.loads(text)
+        if isinstance(whole, dict):
+            return [whole]
+        if isinstance(whole, list):
+            return [o for o in whole if isinstance(o, dict)]
+    except ValueError:
+        pass
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict):
+            objs.append(o)
+    return objs
+
+
+def _claude_argv(brain: dict, cli: str, prompt: str, resume: str) -> list[str]:
+    argv = [cli, "-p", "--output-format", "json", "--max-turns", str(brain["_max_turns"])]
+    mode = brain["_permission_mode"]
+    if mode and mode != "default":
+        argv += ["--permission-mode", mode]
+    # Nobody answers permission prompts in headless mode: deny instead of hanging.
+    argv += ["--permission-prompts", "none"]
+    if brain["_allowed_tools"]:
+        argv += ["--allowedTools", ",".join(brain["_allowed_tools"])]
+    if resume:
+        argv += ["--resume", resume]
+    argv += ["--", prompt]
+    return argv
+
+
+def _codex_argv(brain: dict, cli: str, prompt: str, resume: str, last_msg_path: str) -> list[str]:
+    argv = [cli, "exec"]
+    if resume:
+        argv += ["resume", resume]
+    argv += ["--json", "--skip-git-repo-check", "-o", last_msg_path]
+    mode = brain["_permission_mode"]
+    if mode in ("read-only", "workspace-write", "danger-full-access"):
+        argv += ["-s", mode]
+    if not resume:
+        argv += ["-C", brain["_cwd"]]
+    argv += ["--", prompt]
+    return argv
+
+
+def _extract_claude(stdout: str) -> tuple[str, str, bool]:
+    """Returns (session_id, result_text, is_error)."""
+    objs = _parse_json_objects(stdout)
+    for o in reversed(objs):
+        if o.get("type") == "result" or "result" in o or "session_id" in o:
+            sid = o.get("session_id") if isinstance(o.get("session_id"), str) else ""
+            res = o.get("result")
+            if not isinstance(res, str):
+                res = "" if res is None else json.dumps(res, ensure_ascii=False)
+            return sid, res, bool(o.get("is_error"))
+    return "", "", False
+
+
+def _extract_codex(stdout: str, last_msg_path: str) -> tuple[str, str, bool]:
+    sid = ""
+    messages: list[str] = []
+    is_error = False
+    for o in _parse_json_objects(stdout):
+        t = str(o.get("type") or "")
+        if t in ("thread.started", "session.created") or "thread_id" in o or "session_id" in o:
+            cand = o.get("thread_id") or o.get("session_id")
+            if isinstance(cand, str) and cand:
+                sid = cand
+        item = o.get("item") if isinstance(o.get("item"), dict) else {}
+        if t == "item.completed" and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+            messages.append(item["text"])
+        msg = o.get("msg") if isinstance(o.get("msg"), dict) else {}
+        if msg.get("type") == "agent_message" and isinstance(msg.get("message"), str):
+            messages.append(msg["message"])
+        if t in ("turn.failed", "error") or msg.get("type") == "error":
+            is_error = True
+    result = ""
+    try:
+        result = Path(last_msg_path).read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    if not result and messages:
+        result = messages[-1]
+    return sid, result, is_error
+
+
+def _looks_like_stale_session(stdout: str, stderr: str) -> bool:
+    blob = f"{stdout}\n{stderr}".lower()
+    return any(k in blob for k in ("no conversation found", "session not found", "no session", "could not find session",
+                                   "not found", "invalid session", "unknown session"))
+
+
+def spoken_summary(text: str, limit: int = SPOKEN_SUMMARY_MAX_CHARS) -> str:
+    """Plain text suitable for text-to-speech: no code blocks or markdown, at most ~limit chars."""
+    t = text or ""
+    t = re.sub(r"```.*?(```|$)", " ", t, flags=re.S)
+    t = re.sub(r"`([^`]*)`", r"\1", t)
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+", " ", t)
+    lines = []
+    for line in t.splitlines():
+        line = re.sub(r"^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)", "", line)
+        if re.match(r"^\s*\|?[\s:|-]+\|[\s:|-]*$", line):
+            continue
+        line = line.replace("|", " ")
+        lines.append(line)
+    t = " ".join(lines)
+    t = re.sub(r"[*_~#]+", "", t)
+    t = " ".join(t.split())
+    if len(t) > limit:
+        cut = t[:limit]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        if end >= limit // 3:
+            t = cut[: end + 1]
+        else:
+            t = cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return t
+
+
+def _run_public(run: dict) -> dict:
+    return {k: v for k, v in run.items()}
+
+
+def _update_run(run_id: str, **fields) -> None:
+    with _RUNS_LOCK:
+        run = _RUNS.get(run_id)
+        if run is not None:
+            run.update(fields)
+
+
+def _build_prompt(command: str, context: str, vision_summary: str) -> str:
+    parts = [command]
+    if context:
+        parts.append(f"Context from the conversation: {context}")
+    if vision_summary:
+        parts.append(f"What the glasses camera sees: {vision_summary}")
+    parts.append(
+        "(This request came by voice from smart glasses. Answer in the user's language, "
+        "concisely, and start with a one- or two-sentence plain-text summary that can be read aloud.)"
+    )
+    return "\n\n".join(parts)
+
+
+def _execute_cli_run(run_id: str, brain: dict, command: str, context: str, vision_summary: str) -> None:
+    brain_id = brain["id"]
+    kind = brain["_type"]
+    lock = _brain_lock(brain_id)  # serialize runs per brain so session resume stays consistent
+    with lock:
+        started = time.time()
+        _update_run(run_id, status="running", started_at=started)
+        cwd = brain["_cwd"]
+        cli = _find_cli("claude" if kind == "claude_code" else "codex", brain["_cli_path"])
+        error = ""
+        result = ""
+        sid = ""
+        resumed = False
+        rc: int | None = None
+        try:
+            if not cwd or not Path(cwd).is_dir():
+                raise RuntimeError("brain cwd is not configured or does not exist")
+            if not cli or not Path(cli).exists():
+                raise RuntimeError(f"{'claude' if kind == 'claude_code' else 'codex'} CLI not found")
+            fresh = bool(_NEW_SESSION_RE.search(command))
+            resume = "" if fresh else _get_session(brain_id)
+            if fresh:
+                _set_session(brain_id, "")
+            prompt = _build_prompt(command, context, vision_summary)
+            for attempt in (1, 2):
+                last_msg = ""
+                if kind == "claude_code":
+                    argv = _claude_argv(brain, cli, prompt, resume)
+                else:
+                    fd, last_msg = tempfile.mkstemp(prefix="glasshook-codex-", suffix=".txt")
+                    os.close(fd)
+                    argv = _codex_argv(brain, cli, prompt, resume, last_msg)
+                rc, out, err, timed_out = _run_proc(argv, cwd, brain["_timeout_sec"])
+                if kind == "claude_code":
+                    sid, result, is_error = _extract_claude(out)
+                else:
+                    sid, result, is_error = _extract_codex(out, last_msg)
+                    try:
+                        os.remove(last_msg)
+                    except OSError:
+                        pass
+                if timed_out:
+                    error = f"timed out after {brain['_timeout_sec']}s"
+                    break
+                failed = rc != 0 or is_error or (not result and not sid)
+                if resume and attempt == 1 and failed and (_looks_like_stale_session(out, err) or not sid):
+                    _log_line(f"[brain-run] {run_id} resume failed for brain={brain_id}; retrying with a fresh session")
+                    _set_session(brain_id, "")
+                    resume = ""
+                    continue
+                resumed = bool(resume)
+                if failed:
+                    detail = (err or out or "").strip().splitlines()
+                    error = f"{kind} exited with code {rc}" + (f": {' '.join(detail)[:300]}" if detail else "")
+                    if result and is_error:
+                        error += f" ({result[:200]})"
+                break
+        except Exception as e:  # noqa: BLE001 - report in the run record
+            error = str(e) if isinstance(e, RuntimeError) else f"internal error: {type(e).__name__}"
+        if sid and not error:
+            _set_session(brain_id, sid)
+        status = "failed" if error else "completed"
+        finished = time.time()
+        spoken = ""
+        speak_info = None
+        if brain["_speak_reply"]:
+            if status == "completed":
+                spoken = spoken_summary(result) or f"{brain['name']} terminou, sem resposta em texto."
+            else:
+                spoken = spoken_summary(f"{brain['name']} falhou: {error}", 200)
+            try:
+                speak_info = speak(spoken, only_if_bluetooth=False)
+            except Exception as e:  # noqa: BLE001
+                speak_info = {"delivered": False, "reason": f"error: {type(e).__name__}"}
+        _update_run(
+            run_id, status=status, finished_at=finished, duration_sec=round(finished - started, 2),
+            exit_code=rc, session_id=sid or None, resumed=resumed, new_session_requested=fresh if 'fresh' in locals() else False,
+            result=result[:CLI_RESULT_MAX_CHARS], error=error or None, spoken=spoken or None,
+            speak_delivery=speak_info,
+        )
+        _log_line(f"[brain-run] {run_id} brain={brain_id} type={kind} status={status} "
+                  f"session={'yes' if sid else 'no'} resumed={resumed} in {finished - started:.1f}s")
+
+
+def queue_cli_run(brain: dict, command: str, context: str, vision_summary: str) -> dict:
+    run_id = uuid.uuid4().hex[:12]
+    run = {
+        "run_id": run_id,
+        "brain": brain["id"],
+        "brain_name": brain["name"],
+        "type": brain["_type"],
+        "status": "queued",
+        "command": command[:2000],
+        "created_at": time.time(),
+        "session_id": None,
+        "result": None,
+        "error": None,
+    }
+    with _RUNS_LOCK:
+        _RUNS[run_id] = run
+        while len(_RUNS) > RUNS_MAX:
+            oldest = next(iter(_RUNS))
+            if _RUNS[oldest]["status"] in ("queued", "running") and len(_RUNS) > RUNS_MAX:
+                # keep in-flight runs; drop the oldest finished one if possible
+                finished = next((k for k, v in _RUNS.items() if v["status"] not in ("queued", "running")), None)
+                del _RUNS[finished or oldest]
+            else:
+                del _RUNS[oldest]
+    threading.Thread(target=_execute_cli_run, args=(run_id, dict(brain), command, context, vision_summary),
+                     daemon=True, name=f"brain-run-{run_id}").start()
+    return {"ok": True, "queued": True, "brain": brain["id"], "brain_name": brain["name"],
+            "type": brain["_type"], "run_id": run_id}
+
+
+def runs_payload(run_id: str | None = None) -> tuple[int, dict]:
+    with _RUNS_LOCK:
+        if run_id is None:
+            runs = [_run_public(r) for r in reversed(_RUNS.values())]
+            return 200, {"ok": True, "runs": runs}
+        run = _RUNS.get(run_id)
+        if run is None:
+            return 404, {"ok": False, "error": "run not found"}
+        return 200, {"ok": True, "run": _run_public(run)}
+
+
 def handle_grokbot(body: dict) -> tuple[int, dict]:
     command = body.get("command")
     if not isinstance(command, str) or not command.strip():
@@ -422,6 +841,10 @@ def handle_grokbot(body: dict) -> tuple[int, dict]:
         if match is None:
             # tolerate the display name (voice models may pass it instead of the id)
             match = next((b for b in brains if b["name"].lower() == brain_id.lower()), None)
+        if match is not None and match.get("_type") in CLI_BRAIN_TYPES:
+            return 200, queue_cli_run(
+                match, command.strip(), str(body.get("context") or ""), str(body.get("vision_summary") or "")
+            )
         if match is not None and match.get("_webhook_url"):
             target_url = match["_webhook_url"]
             env_name = match.get("_webhook_secret_env")
@@ -1044,6 +1467,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
             self._send_json(200, brains_payload())
+            return
+        if path == "/runs" or path.startswith("/runs/"):
+            if not self._authorized():
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            run_id = path[len("/runs/"):] if path.startswith("/runs/") else None
+            if run_id is not None and (not run_id or "/" in run_id):
+                self._send_json(404, {"ok": False, "error": "run not found"})
+                return
+            self._send_json(*runs_payload(run_id))
             return
         if path == "/events":
             self._handle_events()

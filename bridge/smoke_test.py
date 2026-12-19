@@ -100,7 +100,7 @@ try:
         "GET /brains -> configured brains, default_brain=auto",
         s == 200 and j.get("default_brain") == "auto"
         and [b.get("id") for b in j.get("brains", [])] == ["auto", "coding", "custom"]
-        and all(set(b) == {"id", "name", "description", "default"} for b in j.get("brains", [])),
+        and all(set(b) == {"id", "name", "description", "default", "type"} for b in j.get("brains", [])),
         {"status": s, "json": j},
     )
     check("GET /brains never exposes webhook_url / webhook_secret_env",
@@ -153,6 +153,170 @@ try:
             os.rmdir(tmpdir)
         except OSError:
             pass
+
+    # ---- Local CLI brains: type "claude_code" with a mock CLI (offline) ----
+    import stat
+    import time as _time
+
+    cli_dir = tempfile.mkdtemp(prefix="glasshook-cli-")
+    mock_cli = os.path.join(cli_dir, "mock_claude")
+    calls_log = os.path.join(cli_dir, "calls.log")
+    proj_dir = os.path.join(cli_dir, "project")
+    os.mkdir(proj_dir)
+    with open(mock_cli, "w", encoding="utf-8") as f:
+        f.write(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, time\n"
+            "args = sys.argv[1:]\n"
+            f"open({calls_log!r}, 'a').write(json.dumps({{'args': args, 'cwd': os.getcwd()}}) + '\\n')\n"
+            "prompt = args[-1] if args else ''\n"
+            "if '--resume' in args:\n"
+            "    sid = args[args.index('--resume') + 1]\n"
+            "    if sid == 'stale':\n"
+            "        sys.stderr.write('No conversation found with session ID: stale\\n'); sys.exit(1)\n"
+            "    out_sid = sid\n"
+            "else:\n"
+            "    out_sid = 'sess-1'\n"
+            "if 'slow' in prompt:\n"
+            "    time.sleep(1.0)\n"
+            "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False,\n"
+            "                  'session_id': out_sid, 'result': 'Hello from mock claude **ok**\\n\\n```py\\nprint(1)\\n```'}))\n"
+        )
+    os.chmod(mock_cli, os.stat(mock_cli).st_mode | stat.S_IEXEC)
+    cli_brains = os.path.join(cli_dir, "brains.json")
+    with open(cli_brains, "w", encoding="utf-8") as f:
+        json.dump({"brains": [
+            {"id": "auto", "name": "Auto", "default": True},
+            {"id": "claude-mock", "name": "Claude Mock", "description": "mock", "type": "claude_code",
+             "cwd": proj_dir, "cli_path": mock_cli, "max_turns": 3, "speak_reply": True, "timeout_sec": 20},
+        ]}, f)
+    old_brains_env = os.environ.get("BRAINS_CONFIG")
+    os.environ["BRAINS_CONFIG"] = cli_brains
+    old_sessions_path = gb.BRAIN_SESSIONS_PATH
+    gb.BRAIN_SESSIONS_PATH = Path(cli_dir) / ".brain_sessions.json"
+
+    def read_calls() -> list:
+        try:
+            with open(calls_log, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def wait_run(run_id: str, timeout: float = 10.0) -> dict:
+        deadline = _time.time() + timeout
+        run: dict = {}
+        while _time.time() < deadline:
+            _s, jj = call("GET", f"/runs/{run_id}")
+            run = jj.get("run", {})
+            if run.get("status") in ("completed", "failed"):
+                return run
+            _time.sleep(0.05)
+        return run
+
+    # SSE listener to capture the spoken reply
+    sse_events: list = []
+
+    def sse_listener() -> None:
+        try:
+            with urllib.request.urlopen(base + "/events", timeout=15) as resp:
+                event = None
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8").rstrip("\n")
+                    if line.startswith("event: "):
+                        event = line[7:]
+                    elif line.startswith("data: ") and event == "speak":
+                        sse_events.append(json.loads(line[6:]))
+                        return
+        except Exception:
+            pass
+
+    sse_thread = threading.Thread(target=sse_listener, daemon=True)
+    sse_thread.start()
+    _time.sleep(0.3)
+    try:
+        s, j = call("GET", "/brains")
+        raw = json.dumps(j)
+        mock_brain = next((b for b in j.get("brains", []) if b.get("id") == "claude-mock"), {})
+        check("GET /brains -> claude_code brain has type, webhook brains type=webhook",
+              s == 200 and mock_brain.get("type") == "claude_code"
+              and all(b.get("type") == "webhook" for b in j.get("brains", []) if b.get("id") == "auto"),
+              {"status": s, "json": j})
+        check("GET /brains never exposes cwd / cli_path",
+              "cwd" not in raw and "cli_path" not in raw and "mock_claude" not in raw and proj_dir not in raw, raw)
+
+        t0 = _time.time()
+        s, j = call("POST", "/grokbot", {"command": "slow: say hello", "brain": "claude-mock"})
+        elapsed = _time.time() - t0
+        run_id = j.get("run_id", "")
+        check("POST /grokbot brain=claude-mock -> 200 queued immediately (async)",
+              s == 200 and j.get("ok") is True and j.get("queued") is True and j.get("brain") == "claude-mock"
+              and j.get("brain_name") == "Claude Mock" and j.get("type") == "claude_code" and bool(run_id)
+              and elapsed < 0.9,
+              {"status": s, "json": j, "elapsed": round(elapsed, 3)})
+        run = wait_run(run_id)
+        check("GET /runs/<id> -> completed, session_id captured, result from mock",
+              run.get("status") == "completed" and run.get("session_id") == "sess-1"
+              and "Hello from mock claude" in (run.get("result") or ""),
+              run)
+        check("spoken summary strips markdown / code blocks",
+              run.get("spoken") == "Hello from mock claude ok", run.get("spoken"))
+        calls = read_calls()
+        c0 = calls[-1] if calls else {}
+        a0 = c0.get("args", [])
+        check("mock claude invoked with -p --output-format json --max-turns 3, no --resume, cwd=project",
+              "-p" in a0 and "json" in a0 and "--max-turns" in a0 and a0[a0.index("--max-turns") + 1] == "3"
+              and "--resume" not in a0 and os.path.realpath(c0.get("cwd", "/")) == os.path.realpath(proj_dir),
+              c0)
+        sse_thread.join(timeout=5)
+        check("SSE /events received speak event with the summary",
+              bool(sse_events) and sse_events[0].get("text") == "Hello from mock claude ok", sse_events)
+        sessions = json.loads(gb.BRAIN_SESSIONS_PATH.read_text(encoding="utf-8")) if gb.BRAIN_SESSIONS_PATH.exists() else {}
+        check("session persisted in .brain_sessions.json",
+              sessions.get("claude-mock") == "sess-1", sessions)
+
+        s, j = call("POST", "/grokbot", {"command": "and now?", "brain": "Claude Mock"})
+        run2 = wait_run(j.get("run_id", ""))
+        a1 = (read_calls() or [{}])[-1].get("args", [])
+        check("second command (by brain name) resumes the saved session",
+              run2.get("status") == "completed" and run2.get("resumed") is True
+              and "--resume" in a1 and a1[a1.index("--resume") + 1] == "sess-1", {"run": run2, "args": a1})
+
+        s, j = call("POST", "/grokbot", {"command": "nova sessão: comece de novo", "brain": "claude-mock"})
+        run3 = wait_run(j.get("run_id", ""))
+        a2 = (read_calls() or [{}])[-1].get("args", [])
+        check("'nova sessão' starts a fresh session (no --resume)",
+              run3.get("status") == "completed" and "--resume" not in a2 and run3.get("new_session_requested") is True,
+              {"run": run3, "args": a2})
+
+        gb.BRAIN_SESSIONS_PATH.write_text(json.dumps({"claude-mock": "stale"}), encoding="utf-8")
+        n_before = len(read_calls())
+        s, j = call("POST", "/grokbot", {"command": "continue", "brain": "claude-mock"})
+        run4 = wait_run(j.get("run_id", ""))
+        new_calls = read_calls()[n_before:]
+        check("stale --resume falls back once to a fresh session",
+              run4.get("status") == "completed" and len(new_calls) == 2
+              and "--resume" in new_calls[0]["args"] and "--resume" not in new_calls[1]["args"]
+              and run4.get("session_id") == "sess-1",
+              {"run": run4, "calls": new_calls})
+
+        s, j = call("GET", "/runs")
+        ids = [x.get("run_id") for x in j.get("runs", [])]
+        check("GET /runs lists recent runs newest first", s == 200 and ids[:1] == [run4.get("run_id")] and run_id in ids,
+              {"status": s, "ids": ids})
+        s, j = call("GET", "/runs/doesnotexist")
+        check("GET /runs/<unknown> -> 404", s == 404, {"status": s, "json": j})
+        gb.CONFIG.bridge_token = "dummy-test-token"
+        s, j = call("GET", "/runs")
+        check("GET /runs without BRIDGE_TOKEN -> 401 when token set", s == 401, {"status": s})
+        gb.CONFIG.bridge_token = ""
+    finally:
+        gb.BRAIN_SESSIONS_PATH = old_sessions_path
+        if old_brains_env is None:
+            os.environ.pop("BRAINS_CONFIG", None)
+        else:
+            os.environ["BRAINS_CONFIG"] = old_brains_env
+        import shutil as _shutil
+        _shutil.rmtree(cli_dir, ignore_errors=True)
 
     s, j = call("GET", "/nope")
     check("GET /nope -> 404", s == 404, {"status": s, "json": j})

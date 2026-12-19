@@ -69,11 +69,13 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 | Route | Auth | Body | Response |
 |---|---|---|---|
 | `GET /health` | — | — | `{ok, version, has_xai_key, has_openai_key, has_webhook_secret, port}` |
-| `GET /brains` | `BRIDGE_TOKEN`* | — | `{brains: [{id, name, description, default}], default_brain}` (Bridge Discovery) |
+| `GET /brains` | `BRIDGE_TOKEN`* | — | `{brains: [{id, name, description, default, type}], default_brain}` (Bridge Discovery) |
 | `POST /session` | `BRIDGE_TOKEN`* | `{}` | `{client_secret, ws_url, expires_at}` (ephemeral xAI realtime token) |
 | `POST /openai/session` | `BRIDGE_TOKEN`* | `{sdp, voice?, with_video?, instructions?}` | `{ok, sdp, session_id}` (GPT-Live WebRTC answer) |
 | `POST /vision` | `BRIDGE_TOKEN`* | `{image_base64, question}` | `{ok, answer}` |
-| `POST /grokbot` | `BRIDGE_TOKEN`* | `{command, context, vision_summary, brain?}` | `{ok, status_code, brain?}` — forwarded to `WEBHOOK_URL` (or the brain's own `webhook_url`) |
+| `POST /grokbot` | `BRIDGE_TOKEN`* | `{command, context, vision_summary, brain?}` | `{ok, status_code, brain?}` — forwarded to `WEBHOOK_URL` (or the brain's own `webhook_url`); for `claude_code` / `codex` brains: `{ok, queued, brain, brain_name, type, run_id}` |
+| `GET /runs` | `BRIDGE_TOKEN`* | — | `{ok, runs: [...]}` recent local CLI brain runs (last 30, newest first) |
+| `GET /runs/<run_id>` | `BRIDGE_TOKEN`* | — | `{ok, run: {run_id, brain, type, status, session_id, resumed, result, error, spoken, speak_delivery, ...}}` (`status`: `queued`, `running`, `completed`, `failed`) |
 | `POST /log` | `BRIDGE_TOKEN`* | `{text, ts?, source?}` | mirrors app log lines to the bridge log |
 | `GET /events` | `BRIDGE_TOKEN`* | — | Server-Sent Events stream for the app (`connected`, `speak`, keep-alive pings) |
 | `POST /client-status` | `BRIDGE_TOKEN`* | `{client_id, bluetooth_connected, glasses_connected, route_name}` | app reports its audio route |
@@ -100,8 +102,43 @@ curl -s http://YOUR-BRIDGE-HOST:8799/brains
 - `brains.json` is a JSON list of brains, or an object `{"brains": [...]}`. Each brain has `id`, `name`, `description` and optionally `"default": true`. If the file is missing, the bridge returns a single `default` brain.
 - `BRAINS_CONFIG` (environment or `bridge/.env`) can point to a different file. The file is read on every request, so edits apply without a restart.
 - A brain may define its own `webhook_url` and optionally `webhook_secret_env` (the **name** of an environment variable holding that webhook's secret). `POST /grokbot` with `"brain": "<id>"` is then sent to that webhook. Brains without `webhook_url` go to the default `WEBHOOK_URL`, and the forwarded JSON includes `"brain"` and `"brain_name"` so the backend can route.
-- `GET /brains` only returns `id`, `name`, `description` and `default`; `webhook_url`, `webhook_secret_env` and secrets are never exposed.
+- `GET /brains` only returns `id`, `name`, `description`, `default` and `type`; `cwd`, `cli_path`, `webhook_url`, `webhook_secret_env` and secrets are never exposed.
+- `type` is `webhook` (default), `claude_code` or `codex`. See [Local CLI brains](#local-cli-brains-claude_code--codex).
 - Requests without `"brain"` behave exactly as before.
+
+### Local CLI brains (`claude_code` / `codex`)
+
+A brain can run a coding CLI directly on the bridge machine instead of forwarding to a webhook. Example `brains.json` entry:
+
+```json
+{
+  "id": "claude-my-app",
+  "name": "Claude · My App",
+  "description": "Claude Code in my-app.",
+  "type": "claude_code",
+  "cwd": "~/projects/my-app",
+  "max_turns": 8,
+  "speak_reply": true
+}
+```
+
+| Field | Applies to | Default | Meaning |
+|---|---|---|---|
+| `type` | all | `webhook` | `webhook`, `claude_code` or `codex` |
+| `cwd` | CLI brains | required | Project folder the CLI runs in (`~` is expanded) |
+| `cli_path` | CLI brains | auto-detect | CLI binary; otherwise found in `PATH`, `/opt/homebrew/bin`, `~/.local/bin`, `/usr/local/bin` |
+| `permission_mode` | CLI brains | `default` | `claude_code`: passed as `--permission-mode` when not `default` (`acceptEdits`, `auto`, `dontAsk`, `plan`, ...). `codex`: sandbox (`read-only`, `workspace-write`, `danger-full-access`) |
+| `max_turns` | `claude_code` | `8` | `--max-turns` |
+| `allowed_tools` | `claude_code` | — | List passed to `--allowedTools` |
+| `speak_reply` | CLI brains | `true` | Speak a short plain-text summary of the result in the glasses via the SSE `speak` event |
+| `timeout_sec` | CLI brains | `180` | Kill the CLI run after this many seconds |
+
+- `POST /grokbot` with a CLI brain queues the run in a background thread and returns immediately: `{"ok": true, "queued": true, "brain": "...", "brain_name": "...", "type": "claude_code", "run_id": "..."}`.
+- `claude_code` runs `claude -p --output-format json --max-turns <n> --permission-prompts none ...` in `cwd` (no TTY; permission prompts that nobody can answer are denied instead of hanging). `codex` runs `codex exec --json --skip-git-repo-check -o <file> ...`.
+- Session continuity: the `session_id` returned by the CLI is saved per brain in `bridge/.brain_sessions.json` and passed back with `--resume <session_id>` (Claude) or `codex exec resume <session_id>` on the next command for that brain. Say "nova sessão", "new session" or "reset session" to start fresh. If resuming fails (stale session), the bridge retries once with a fresh session.
+- Runs for the same brain are serialized so resumes stay consistent. Track them with `GET /runs` and `GET /runs/<run_id>`.
+- When the run finishes and `speak_reply` is true, the bridge strips markdown/code blocks, shortens the answer to about 320 characters and broadcasts it as a `speak` event on `GET /events`, so the app reads it aloud.
+- The CLI runs with the permissions of the user running the bridge and can act inside `cwd` according to its permission mode; only configure folders you trust.
 
 ### MCP tools
 

@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-19
+
+### Added
+
+- Local CLI brains: a brain in `brains.json` can set `"type": "claude_code"` or `"type": "codex"` to run Claude Code (`claude -p --output-format json`) or Codex (`codex exec`) directly in a project folder (`cwd`) on the bridge machine, instead of forwarding to a webhook. Optional fields: `cli_path`, `permission_mode`, `max_turns`, `allowed_tools`, `speak_reply`, `timeout_sec`.
+- `POST /grokbot` for a CLI brain runs asynchronously and returns immediately with `{ok, queued, brain, brain_name, type, run_id}`.
+- Per-brain session continuity: the CLI `session_id` is stored in `bridge/.brain_sessions.json` and resumed on the next command; "nova sessão" / "new session" / "reset session" starts fresh, and a stale session falls back once to a new one.
+- `GET /runs` and `GET /runs/<run_id>` expose the last 30 CLI runs (protected by `BRIDGE_TOKEN` when set).
+- When a CLI run finishes and `speak_reply` is true, a short plain-text summary (markdown and code blocks removed, about 320 characters max) is broadcast as a `speak` event so the glasses read it aloud.
+- `GET /brains` now includes `type` for each brain (`webhook` by default).
+- `bridge/brains.example.json` includes a `claude_code` example.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added
@@ -35,6 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - iOS app launch crash when no bridge URL is configured (empty candidate list).
 
-[Unreleased]: https://github.com/glasshook/glasshook/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/glasshook/glasshook/compare/v1.2.0...HEAD
 [1.1.0]: https://github.com/glasshook/glasshook/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/glasshook/glasshook/releases/tag/v1.0.0
+[1.2.0]: https://github.com/glasshook/glasshook/compare/v1.1.0...HEAD

@@ -4,6 +4,9 @@
 !.env.example
 
 # Logs / runtime
+.brain_sessions.json
+.brain_sessions.json.tmp
+bridge/brains.json
 *.log
 *.pid
 
