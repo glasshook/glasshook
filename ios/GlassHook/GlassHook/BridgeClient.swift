@@ -301,8 +301,8 @@ final class BrainStore: ObservableObject, @unchecked Sendable {
     @Published private(set) var selectedID: String = UserDefaults.standard.string(forKey: BrainStore.selectedKey) ?? ""
 
     private let lock = NSLock()
-    private var _brains: [Brain] = []
-    private var _available = false
+    private var cachedBrains: [Brain] = []
+    private var cachedAvailable = false
 
     private init() {}
 
@@ -320,8 +320,8 @@ final class BrainStore: ObservableObject, @unchecked Sendable {
 
     private func apply(_ list: [Brain], available: Bool, defaultID: String?) {
         lock.lock()
-        _brains = list
-        _available = available && !list.isEmpty
+        cachedBrains = list
+        cachedAvailable = available && !list.isEmpty
         lock.unlock()
         let publish = {
             self.brains = list
@@ -348,7 +348,7 @@ final class BrainStore: ObservableObject, @unchecked Sendable {
 
     private func snapshot() -> (brains: [Brain], available: Bool) {
         lock.lock(); defer { lock.unlock() }
-        return (_brains, _available)
+        return (cachedBrains, cachedAvailable)
     }
 
     /// Brain id to send with POST /grokbot. A brain named by voice (id or name, case-insensitive)
