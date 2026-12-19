@@ -93,5 +93,9 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>GlassHook uses the camera on your Meta glasses to capture photos and stream video that you choose to share with the AI assistant.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_bonjour._tcp</string>
+	</array>
 </dict>
 </plist>
