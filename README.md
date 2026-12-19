@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/glasshook-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/glasshook-lockup-light.svg">
+    <img alt="GlassHook" src="assets/brand/glasshook-lockup-light.svg" width="280">
+  </picture>
+</p>
+
 # GlassHook
 
 **Open-source bridge connecting smart glasses to real-time voice & vision LLMs and MCP agents.**
