@@ -125,6 +125,12 @@ final class ProactiveAudioManager: NSObject, ObservableObject {
         var index = 0
         while !Task.isCancelled, gen == generation {
             let bases = Self.candidateBases()
+            if bases.isEmpty {
+                // No bridge URL configured yet (fresh install): wait instead of indexing an empty list.
+                markDisconnected()
+                try? await Task.sleep(for: .seconds(2))
+                continue
+            }
             if index >= bases.count { index = 0 }
             let base = bases[index]
             clientID = nil
