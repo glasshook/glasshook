@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-19
+
+### Added
+
+- Bridge persistent memory: durable facts stored in bridge/memory.json (path configurable with MEMORY_FILE), thread-safe with atomic writes, near-duplicate facts are not stored twice. Each fact is {"id", "fact", "category", "created_at"} with category general, preference, project or person.
+- GET /memory lists the saved facts and the recent-turn count; POST /memory adds a fact ({"fact", "category"}) or runs {"action": "remember"|"forget"|"clear_recent"}; POST /memory/forget deletes by id or by query; DELETE /memory/<id> and DELETE /memory/recent delete a fact or clear recent turns. These endpoints respect BRIDGE_TOKEN like /brains.
+- Conversation continuity: POST /log lines from the iOS app (user and assistant transcript lines) are stored as a rolling window of the last 16 turns from the last 24 hours in bridge/recent_turns.json (path configurable with RECENT_TURNS_FILE).
+- POST /openai/session appends a "## Persistent Memory" section (saved facts plus recent turns) to the GPT-Live instructions, so a new session knows what was discussed before. Set MEMORY_ENABLED=0 to disable.
+- Voice remember/forget: POST /grokbot handles memory requests locally ("lembra que ...", "anota que ...", "remember that ...", "esquece que ...", "apaga da memória ...", "forget that ...", or "brain": "memory") in milliseconds without calling a webhook. Because the current iOS app does not read the /grokbot response body, the confirmation is delivered through the existing speak channel and presented in the active voice session. If the voice model does not delegate, the same request is picked up from the /log transcript a few seconds later. Casual phrases such as "esquece isso" are not treated as forget requests.
+- GET /health now includes memory_facts.
+- bridge/memory.example.json. bridge/memory.json and bridge/recent_turns.json are ignored by git.
+
 ## [1.2.0] - 2026-12-19
 
 ### Added

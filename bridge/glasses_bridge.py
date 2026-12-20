@@ -824,6 +824,9 @@ def handle_grokbot(body: dict) -> tuple[int, dict]:
     command = body.get("command")
     if not isinstance(command, str) or not command.strip():
         return 400, {"ok": False, "error": "command is required"}
+    memory_result = handle_memory_delegation(command.strip(), body.get("brain"))
+    if memory_result is not None:
+        return memory_result
     payload = {
         "command": command.strip(),
         "context": str(body.get("context") or ""),
@@ -880,6 +883,12 @@ def handle_log(body: dict) -> tuple[int, dict]:
         prefix += f" ({source[:40]})"
     stamp = f" {ts[:40]}" if isinstance(ts, str) and ts else ""
     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {prefix}{stamp} {_scrub(text)}", flush=True)
+    try:
+        utterance = record_log_turn(text)
+        if utterance:
+            _log_memory_fallback(utterance)
+    except Exception as e:  # pragma: no cover - memory must never break logging
+        _log_line(f"[memory] log parse failed: {type(e).__name__}")
     return 200, {"ok": True}
 
 
@@ -905,6 +914,13 @@ def handle_openai_session(body: dict) -> tuple[int, dict]:
     with_video = _coerce_bool(body.get("with_video"), False)
     voice = _openai_voice(body.get("voice"))
     instructions = CONFIG.assistant_instructions
+    try:
+        memory_block = build_memory_block()
+    except Exception as e:  # pragma: no cover - never block a session on memory
+        _log_line(f"[memory] could not build memory block: {type(e).__name__}")
+        memory_block = ""
+    if memory_block:
+        instructions += "\n\n" + memory_block
     extra = body.get("instructions")
     if isinstance(extra, str) and extra.strip():
         instructions += "\n\n" + extra.strip()[:OPENAI_EXTRA_INSTRUCTIONS_MAX]
@@ -936,6 +952,493 @@ def handle_openai_session(body: dict) -> tuple[int, dict]:
         f"voice={voice} video={'yes' if with_video else 'no'} offer_m_video={'yes' if has_video_m else 'no'}"
     )
     return 200, {"ok": True, "sdp": answer, "session_id": session_id}
+
+
+
+# --------------------------------------------------------------------------- persistent memory (v1.3.0)
+# Durable facts (memory.json) + rolling recent conversation turns (recent_turns.json), both stored
+# next to the bridge by default (override with MEMORY_FILE / RECENT_TURNS_FILE). Both files are
+# private runtime state and must never be committed.
+MEMORY_LOCK = threading.RLock()
+MEMORY_CATEGORIES = ("general", "preference", "project", "person")
+MEMORY_FACT_MAX_CHARS = 500
+MEMORY_INJECT_MAX_FACTS = 40
+MEMORY_INJECT_MAX_CHARS = 3500
+RECENT_MAX_TURNS = 16
+RECENT_TURN_MAX_CHARS = 280
+RECENT_MAX_AGE_SECONDS = 24 * 3600
+RECENT_INJECT_TURNS = 10
+RECENT_MERGE_WINDOW_SECONDS = 6.0
+MEMORY_LOG_FALLBACK_DELAY = 3.0  # seconds to wait for a GPT-Live delegation before saving from /log
+MEMORY_DEDUPE_WINDOW = 20.0
+
+
+def _memory_setting(name: str) -> str:
+    return (_parse_env_file(ENV_FILE).get(name, "") or os.environ.get(name, "")).strip()
+
+
+def _memory_path() -> Path:
+    configured = _memory_setting("MEMORY_FILE")
+    return Path(configured).expanduser() if configured else HERE / "memory.json"
+
+
+def _recent_path() -> Path:
+    configured = _memory_setting("RECENT_TURNS_FILE")
+    return Path(configured).expanduser() if configured else HERE / "recent_turns.json"
+
+
+def _memory_enabled() -> bool:
+    return _memory_setting("MEMORY_ENABLED").lower() not in ("0", "false", "no", "off")
+
+
+def _atomic_write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        _log_line(f"[memory] could not read {path.name}: {type(e).__name__}")
+        return None
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z") or time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _iso_to_epoch(value) -> float:
+    if not isinstance(value, str) or not value:
+        return 0.0
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (ValueError, ImportError):
+        return 0.0
+
+
+def _clean_text(value, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:limit].strip()
+
+
+def _norm(text: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", text.lower())
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    t = re.sub(r"[^\w\s]", " ", t)
+    return " ".join(t.split())
+
+
+def _load_facts_unlocked() -> list[dict]:
+    data = _read_json(_memory_path())
+    if isinstance(data, dict):
+        data = data.get("facts")
+    facts: list[dict] = []
+    for item in data if isinstance(data, list) else []:
+        if isinstance(item, str):
+            item = {"fact": item}
+        if not isinstance(item, dict):
+            continue
+        fact = _clean_text(item.get("fact"), MEMORY_FACT_MAX_CHARS)
+        if not fact:
+            continue
+        cat = item.get("category") if item.get("category") in MEMORY_CATEGORIES else "general"
+        fid = item.get("id") if isinstance(item.get("id"), str) and item.get("id") else uuid.uuid4().hex[:8]
+        created = item.get("created_at") if isinstance(item.get("created_at"), str) else _now_iso()
+        facts.append({"id": fid, "fact": fact, "category": cat, "created_at": created})
+    return facts
+
+
+def _save_facts_unlocked(facts: list[dict]) -> None:
+    _atomic_write_json(_memory_path(), {"facts": facts})
+
+
+def memory_facts() -> list[dict]:
+    with MEMORY_LOCK:
+        return _load_facts_unlocked()
+
+
+def _similar(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    import difflib
+    if min(len(a), len(b)) >= 12 and (a in b or b in a) and min(len(a), len(b)) / max(len(a), len(b)) >= 0.8:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.9
+
+
+def _guess_category(fact: str) -> str:
+    n = _norm(fact)
+    if re.search(r"\b(prefir\w*|prefer\w*|gost\w*|odeia|nao gosta|likes?|hates?)\b", n):
+        return "preference"
+    if re.search(r"\b(projeto|project|app|repo)\b", n):
+        return "project"
+    return "general"
+
+
+def memory_add(fact: str, category: str | None = None) -> tuple[dict | None, bool]:
+    """Add a fact. Returns (fact, created). Near-identical existing facts are returned unchanged."""
+    fact = _clean_text(fact, MEMORY_FACT_MAX_CHARS)
+    if len(_norm(fact)) < 2:
+        return None, False
+    if category not in MEMORY_CATEGORIES:
+        category = _guess_category(fact)
+    with MEMORY_LOCK:
+        facts = _load_facts_unlocked()
+        n = _norm(fact)
+        for existing in facts:
+            if _similar(_norm(existing["fact"]), n):
+                return existing, False
+        item = {"id": uuid.uuid4().hex[:8], "fact": fact, "category": category, "created_at": _now_iso()}
+        facts.append(item)
+        _save_facts_unlocked(facts)
+        return item, True
+
+
+def memory_delete_id(fid: str) -> list[dict]:
+    with MEMORY_LOCK:
+        facts = _load_facts_unlocked()
+        removed = [f for f in facts if f["id"] == fid]
+        if removed:
+            _save_facts_unlocked([f for f in facts if f["id"] != fid])
+        return removed
+
+
+def memory_forget_query(query: str) -> list[dict]:
+    """Delete facts matching the query (id, exact/substring, or fuzzy token overlap)."""
+    q = _clean_text(query, MEMORY_FACT_MAX_CHARS)
+    if not q:
+        return []
+    with MEMORY_LOCK:
+        facts = _load_facts_unlocked()
+        by_id = [f for f in facts if f["id"] == q]
+        if by_id:
+            removed = by_id
+        else:
+            nq = _norm(q)
+            stop = {"que", "eu", "o", "a", "de", "do", "da", "meu", "minha", "isso", "sobre", "the", "that", "i",
+                    "my", "about", "fato", "fact", "voce", "lembra", "lembre"}
+            qtok = {t for t in nq.split() if t not in stop and len(t) > 1}
+            removed = []
+            for f in facts:
+                nf = _norm(f["fact"])
+                if nq and (nq in nf or nf in nq):
+                    removed.append(f)
+                    continue
+                ftok = set(nf.split())
+                if qtok and qtok <= ftok:
+                    removed.append(f)
+        if removed:
+            ids = {f["id"] for f in removed}
+            _save_facts_unlocked([f for f in facts if f["id"] not in ids])
+        return removed
+
+
+# ---- recent conversation turns ----
+_TURN_RE = re.compile(r"(🗣️\s*Você:|🤖\s*(?:GPT-Live|Grok):)\s*(.*)$", re.S)
+_NOISE_RE = re.compile(r"^\[[^\]]*\]?$")
+
+
+def _load_recent_unlocked() -> list[dict]:
+    data = _read_json(_recent_path())
+    if isinstance(data, dict):
+        data = data.get("turns")
+    turns = []
+    cutoff = time.time() - RECENT_MAX_AGE_SECONDS
+    for t in data if isinstance(data, list) else []:
+        if not isinstance(t, dict) or t.get("role") not in ("user", "assistant"):
+            continue
+        text = _clean_text(t.get("text"), RECENT_TURN_MAX_CHARS)
+        at = t.get("at") if isinstance(t.get("at"), str) else ""
+        if not text or (_iso_to_epoch(at) and _iso_to_epoch(at) < cutoff):
+            continue
+        turns.append({"role": t["role"], "text": text, "at": at})
+    return turns[-RECENT_MAX_TURNS:]
+
+
+def recent_turns() -> list[dict]:
+    with MEMORY_LOCK:
+        return _load_recent_unlocked()
+
+
+def recent_clear() -> int:
+    with MEMORY_LOCK:
+        n = len(_load_recent_unlocked())
+        _atomic_write_json(_recent_path(), {"turns": []})
+        return n
+
+
+def _clip_turn(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= RECENT_TURN_MAX_CHARS else text[: RECENT_TURN_MAX_CHARS - 1].rstrip() + "…"
+
+
+def record_log_turn(text: str) -> str | None:
+    """Parse an iOS log line; store user/assistant turns. Returns the user utterance if one was stored."""
+    if not _memory_enabled() or not isinstance(text, str):
+        return None
+    m = _TURN_RE.search(text)
+    if not m:
+        return None
+    role = "user" if "Você" in m.group(1) else "assistant"
+    body = " ".join(m.group(2).split())
+    if _NOISE_RE.match(body):
+        return None
+    if len(re.sub(r"[\W_]", "", body)) < 3:
+        # tiny fragments like "?" or "." may still finish a sentence of the same speaker
+        if not body or not re.search(r"[?.!]", body):
+            return None
+    now = time.time()
+    with MEMORY_LOCK:
+        turns = _load_recent_unlocked()
+        merged = False
+        if turns and turns[-1]["role"] == role:
+            last_at = _iso_to_epoch(turns[-1]["at"])
+            if last_at and now - last_at <= RECENT_MERGE_WINDOW_SECONDS:
+                joiner = "" if body[:1] in "?.!,;:" else " "
+                turns[-1]["text"] = _clip_turn(turns[-1]["text"] + joiner + body)
+                turns[-1]["at"] = _now_iso()
+                merged = True
+        if not merged:
+            if len(re.sub(r"[\W_]", "", body)) < 3:
+                return None
+            turns.append({"role": role, "text": _clip_turn(body), "at": _now_iso()})
+        turns = turns[-RECENT_MAX_TURNS:]
+        _atomic_write_json(_recent_path(), {"turns": turns})
+        # Return the raw incoming line (not the merged turn) so memory-command detection
+        # sees "esquece que ..." even when it follows another user turn within seconds.
+        return body if role == "user" else None
+
+
+# ---- voice remember / forget ----
+_POLITE = r"(?:(?:ok|okay|ei|hey|entao|então|por favor|please|voce pode|você pode|pode|could you|can you)[,\s]+)*"
+_REMEMBER_RE = re.compile(
+    r"^" + _POLITE +
+    r"(?:"
+    r"(?:lembra|lembre|lembrar)(?:-se)?(?:\s+(?:de\s+)?que|\s+disso[:,]?|\s*:)?"
+    r"|(?:anota|anote|anotar|guarda|guarde|guardar|salva|salve|salvar|memoriza|memorize|memorizar)\s+(?:que|isso[:,]?)"
+    r"|(?:remember|note|save)(?:\s+that|\s*:)"
+    r"|memory:\s*remember(?:\s+that)?"
+    r")\s+(?P<fact>.+)$",
+    re.I | re.S,
+)
+_FORGET_RE = re.compile(
+    r"^" + _POLITE +
+    r"(?:"
+    # explicit memory phrasing only: "esquece que/sobre/o/a/os/as/meu/minha/... <fact>"
+    r"(?:esquece|esqueça|esqueca|esquecer)\s+(?:que|sobre|d[oa]s?|d[ae]|[oa]s?|meus?|minhas?)\s+"
+    r"|(?:apaga|apague|apagar|remove|remova|remover|tira|tire|tirar|deleta|delete)\s+(?:isso\s+)?d[ae]\s+(?:sua\s+|minha\s+)?mem[oó]ria(?:\s+que)?\s*"
+    r"|forget\s+(?:that|about)\s+"
+    r"|(?:remove|delete)\s+(?:that\s+|this\s+)?from\s+(?:your\s+|my\s+)?memory[:,]?\s*"
+    r"|memory:\s*forget(?:\s+that)?\s*"
+    r")(?P<query>.+)$",
+    re.I | re.S,
+)
+_QUESTION_RE = re.compile(r"^(?:voce|você|tu|do you|does|did you)\b", re.I)
+_NOT_FACT_RE = re.compile(r"^(?:quando|when|como|how|onde|where|quem|who|se|if|de mim|disso|isso|this|that)\b", re.I)
+_DISMISS_RE = re.compile(r"^(?:|isso|isto|it|that|disso|pra la|para la|deixa.*|vamos.*|tudo bem|nao e nada)$", re.I)
+
+
+def parse_memory_command(command: str, brain: str | None = None) -> tuple[str, str] | None:
+    """Return ("remember", fact) or ("forget", query) when the utterance is a memory command."""
+    text = " ".join(str(command or "").split())
+    if not text:
+        return None
+    explicit = isinstance(brain, str) and brain.strip().lower() in ("memory", "memoria", "memória")
+    if not explicit and (_QUESTION_RE.match(text) or text.endswith("?")):
+        return None
+    m = _FORGET_RE.match(text)
+    if m:
+        query = m.group("query").strip(" .,!?")
+        nq = _norm(query)
+        if explicit or not _DISMISS_RE.match(nq):
+            return "forget", query
+        return None
+    m = _REMEMBER_RE.match(text)
+    if m:
+        fact = m.group("fact").strip().rstrip(".").strip()
+        if len(_norm(fact)) >= 2 and (explicit or not _NOT_FACT_RE.match(_norm(fact))):
+            return "remember", fact
+    if explicit:
+        if re.match(r"^" + _POLITE + r"(?:esque|forget)", text, re.I):
+            return "forget", text
+        return "remember", text
+    return None
+
+
+_MEMORY_HANDLED: list[tuple[float, str]] = []
+
+
+def _mark_memory_handled(text: str) -> None:
+    now = time.time()
+    with MEMORY_LOCK:
+        _MEMORY_HANDLED[:] = [(t, n) for (t, n) in _MEMORY_HANDLED if now - t < 120] + [(now, _norm(text))]
+
+
+def _memory_recently_handled(text: str) -> bool:
+    n = _norm(text)
+    now = time.time()
+    with MEMORY_LOCK:
+        return any(now - t < MEMORY_DEDUPE_WINDOW and (n in h or h in n or _similar(h, n)) for t, h in _MEMORY_HANDLED)
+
+
+def apply_memory_command(action: str, arg: str) -> dict:
+    if action == "remember":
+        item, created = memory_add(arg)
+        if item is None:
+            reply = "Não entendi o que devo lembrar."
+        elif created:
+            reply = f"Anotado na memória: {item['fact']}"
+        else:
+            reply = f"Isso já estava na memória: {item['fact']}"
+        _log_line(f"[memory] remember -> {'saved' if created else 'duplicate/invalid'} id={item['id'] if item else '-'}")
+        return {"ok": item is not None, "action": "remember", "created": created, "fact": item, "reply": reply}
+    removed = memory_forget_query(arg)
+    if removed:
+        reply = "Removido da memória: " + "; ".join(f["fact"] for f in removed)
+    else:
+        reply = f"Não achei nada na memória sobre \"{arg}\"." if arg else "Não entendi o que devo esquecer."
+    _log_line(f"[memory] forget -> removed {len(removed)}")
+    return {"ok": True, "action": "forget", "removed": removed, "reply": reply}
+
+
+def _speak_memory_reply(reply: str) -> None:
+    try:
+        speak("Memória: " + reply, only_if_bluetooth=False)
+    except Exception as e:  # pragma: no cover - defensive
+        _log_line(f"[memory] speak failed: {type(e).__name__}")
+
+
+def handle_memory_delegation(command: str, brain) -> tuple[int, dict] | None:
+    """Fast path for POST /grokbot: memory commands are handled locally, never forwarded."""
+    if not _memory_enabled():
+        return None
+    parsed = parse_memory_command(command, brain if isinstance(brain, str) else None)
+    if parsed is None:
+        return None
+    action, arg = parsed
+    result = apply_memory_command(action, arg)
+    _mark_memory_handled(parsed[0] + " " + command)
+    # Build 5 ignores the /grokbot response body, so deliver the confirmation through the
+    # existing speak channel (presented in the active GPT-Live / Grok Voice voice).
+    _speak_memory_reply(result["reply"])
+    out = {"ok": True, "status_code": 200, "memory": True, "handled": "memory"}
+    out.update({k: v for k, v in result.items() if k != "ok"})
+    return 200, out
+
+
+def _log_memory_fallback(utterance: str) -> None:
+    """If GPT-Live did not delegate a memory command, catch it from the /log transcript."""
+    if not _memory_enabled():
+        return
+    parsed = parse_memory_command(utterance)
+    if parsed is None:
+        return
+    key = parsed[0] + " " + utterance  # same words, different action = different command
+
+    def run() -> None:
+        if _memory_recently_handled(key):
+            return
+        action, arg = parsed
+        result = apply_memory_command(action, arg)
+        _mark_memory_handled(key)
+        _log_line("[memory] handled from /log transcript (no delegation received)")
+        _speak_memory_reply(result["reply"])
+
+    timer = threading.Timer(MEMORY_LOG_FALLBACK_DELAY, run)
+    timer.daemon = True
+    timer.start()
+
+
+# ---- injection into GPT-Live instructions ----
+MEMORY_INSTRUCTIONS = (
+    "## Persistent Memory\n"
+    "You have a persistent memory kept by the bridge between sessions. Use it naturally: never say that you "
+    "read a memory, notes or a list; just know these things.\n"
+    "Saving and forgetting by voice: when the user asks you to remember or forget something (e.g. \"lembra que ...\", "
+    "\"anota que ...\", \"remember that ...\", \"esquece que ...\", \"forget ...\"), delegate that request to the "
+    "backend exactly as the user said it. The bridge stores or deletes it immediately and sends back a short "
+    "confirmation (starting with \"Memória:\") that you should then tell the user naturally. Do not delegate "
+    "questions like \"o que você lembra sobre mim?\"; answer those from the memory below.\n"
+    "Never store passwords, tokens or secrets."
+)
+
+
+def build_memory_block() -> str:
+    if not _memory_enabled():
+        return ""
+    facts = memory_facts()
+    turns = recent_turns()
+    lines = [MEMORY_INSTRUCTIONS]
+    if facts:
+        lines.append("\n### Saved facts")
+        used = 0
+        for f in facts[-MEMORY_INJECT_MAX_FACTS:]:
+            line = f"- ({f['category']}) {f['fact']}"
+            if used + len(line) > MEMORY_INJECT_MAX_CHARS:
+                break
+            lines.append(line)
+            used += len(line) + 1
+    else:
+        lines.append("\n### Saved facts\n- (none yet)")
+    if turns:
+        lines.append("\n### Recent conversation (last 24h, oldest first; may be from a previous session)")
+        for t in turns[-RECENT_INJECT_TURNS:]:
+            who = "User" if t["role"] == "user" else "Assistant"
+            lines.append(f"- {who}: {t['text']}")
+    return "\n".join(lines)
+
+
+# ---- REST handlers ----
+def handle_memory_get() -> tuple[int, dict]:
+    return 200, {"ok": True, "facts": memory_facts(), "recent_turns_count": len(recent_turns()),
+                 "recent_turns": recent_turns()}
+
+
+def handle_memory_post(body: dict) -> tuple[int, dict]:
+    action = str(body.get("action") or "").strip().lower()
+    if action == "clear_recent":
+        return 200, {"ok": True, "action": "clear_recent", "cleared": recent_clear()}
+    if action == "forget":
+        if isinstance(body.get("id"), str) and body["id"].strip():
+            removed = memory_delete_id(body["id"].strip())
+        else:
+            removed = memory_forget_query(str(body.get("query") or body.get("fact") or ""))
+        return 200, {"ok": True, "action": "forget", "removed": removed}
+    if action in ("", "remember"):
+        fact = body.get("fact")
+        if not isinstance(fact, str) or not fact.strip():
+            return 400, {"ok": False, "error": "fact is required"}
+        cat = body.get("category") if isinstance(body.get("category"), str) else None
+        item, created = memory_add(fact, cat)
+        if item is None:
+            return 400, {"ok": False, "error": "fact is too short"}
+        return (201 if created else 200), {"ok": True, "action": "remember", "created": created, "fact": item}
+    return 400, {"ok": False, "error": "unknown action"}
+
+
+def handle_memory_forget(body: dict) -> tuple[int, dict]:
+    body = dict(body)
+    body["action"] = "forget"
+    return handle_memory_post(body)
 
 
 ROUTES = {
@@ -1455,12 +1958,19 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "version": BRIDGE_VERSION,
+                    "memory_facts": len(memory_facts()),
                     "has_xai_key": bool(CONFIG.xai_api_key),
                     "has_webhook_secret": bool(CONFIG.webhook_secret),
                     "has_openai_key": bool(CONFIG.openai_api_key),
                     "port": CONFIG.port,
                 },
             )
+            return
+        if path == "/memory":
+            if not self._authorized():
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            self._send_json(*handle_memory_get())
             return
         if path == "/brains":
             if not self._authorized():
@@ -1509,6 +2019,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if path == "/openai/session":
             self._handle_openai_session_post()
             return
+        if path in ("/memory", "/memory/forget"):
+            self._handle_memory_post(forget=path.endswith("/forget"))
+            return
         handler = ROUTES.get(path)
         if handler is None:
             self._drain_body()
@@ -1545,6 +2058,45 @@ class BridgeHandler(BaseHTTPRequestHandler):
         except Exception as e:  # pragma: no cover - defensive
             status, payload = 500, {"ok": False, "error": f"internal error: {type(e).__name__}"}
         self._send_json(status, payload)
+
+    def _handle_memory_post(self, forget: bool = False) -> None:
+        if not self._authorized():
+            self._drain_body()
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+            return
+        raw = self._read_raw_body(SMALL_BODY_MAX)
+        if raw is None:
+            return
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error": "invalid JSON"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"ok": False, "error": "JSON object expected"})
+            return
+        self._send_json(*(handle_memory_forget(body) if forget else handle_memory_post(body)))
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = self._path()
+        if path == "/memory/recent" or path.startswith("/memory/"):
+            if not self._authorized():
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            if path == "/memory/recent":
+                self._send_json(200, {"ok": True, "action": "clear_recent", "cleared": recent_clear()})
+                return
+            fid = path[len("/memory/"):]
+            if not fid or "/" in fid:
+                self._send_json(404, {"ok": False, "error": "not found"})
+                return
+            removed = memory_delete_id(fid)
+            if not removed:
+                self._send_json(404, {"ok": False, "error": "fact not found"})
+                return
+            self._send_json(200, {"ok": True, "action": "forget", "removed": removed})
+            return
+        self._send_json(404, {"ok": False, "error": "not found"})
 
     def _drain_body(self) -> None:
         try:

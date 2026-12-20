@@ -8,6 +8,13 @@
 .brain_sessions.json.tmp
 bridge/brains.json
 *.log
+
+# Persistent memory runtime state (private)
+bridge/memory.json
+bridge/recent_turns.json
+memory.json
+recent_turns.json
+*.json.tmp
 *.pid
 
 # Python
