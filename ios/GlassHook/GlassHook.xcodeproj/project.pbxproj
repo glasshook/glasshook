@@ -15,6 +15,11 @@
 		A1000000000000000000B006 /* AudioSessionHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F006 /* AudioSessionHelper.swift */; };
 		A1000000000000000000B007 /* ProactiveAudioManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F009 /* ProactiveAudioManager.swift */; };
 		A1000000000000000000B008 /* OpenAILiveClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F010 /* OpenAILiveClient.swift */; };
+		A1000000000000000000B030 /* GlassHookTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F030 /* GlassHookTheme.swift */; };
+		A1000000000000000000B031 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F031 /* MemoryStore.swift */; };
+		A1000000000000000000B032 /* LiveSessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F032 /* LiveSessionView.swift */; };
+		A1000000000000000000B033 /* BrainMemoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F033 /* BrainMemoryView.swift */; };
+		A1000000000000000000B034 /* TranscriptSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F034 /* TranscriptSettingsView.swift */; };
 		A1000000000000000000B012 /* WebRTC in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000D003 /* WebRTC */; };
 		A1000000000000000000B010 /* MWDATCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000D001 /* MWDATCore */; };
 		A1000000000000000000B011 /* MWDATCamera in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000D002 /* MWDATCamera */; };
@@ -35,6 +40,11 @@
 		A1000000000000000000F008 /* GlassHook.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GlassHook.entitlements; sourceTree = "<group>"; };
 		A1000000000000000000F009 /* ProactiveAudioManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProactiveAudioManager.swift; sourceTree = "<group>"; };
 		A1000000000000000000F010 /* OpenAILiveClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAILiveClient.swift; sourceTree = "<group>"; };
+		A1000000000000000000F030 /* GlassHookTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassHookTheme.swift; sourceTree = "<group>"; };
+		A1000000000000000000F031 /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
+		A1000000000000000000F032 /* LiveSessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveSessionView.swift; sourceTree = "<group>"; };
+		A1000000000000000000F033 /* BrainMemoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrainMemoryView.swift; sourceTree = "<group>"; };
+		A1000000000000000000F034 /* TranscriptSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptSettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -85,6 +95,11 @@
 				A1000000000000000000F006 /* AudioSessionHelper.swift */,
 				A1000000000000000000F009 /* ProactiveAudioManager.swift */,
 				A1000000000000000000F010 /* OpenAILiveClient.swift */,
+				A1000000000000000000F030 /* GlassHookTheme.swift */,
+				A1000000000000000000F031 /* MemoryStore.swift */,
+				A1000000000000000000F032 /* LiveSessionView.swift */,
+				A1000000000000000000F033 /* BrainMemoryView.swift */,
+				A1000000000000000000F034 /* TranscriptSettingsView.swift */,
 				A1000000000000000000F007 /* Info.plist */,
 				A1000000000000000000F008 /* GlassHook.entitlements */,
 				A1000000000000000000F020 /* Assets.xcassets */,
@@ -189,6 +204,11 @@
 				A1000000000000000000B006 /* AudioSessionHelper.swift in Sources */,
 				A1000000000000000000B007 /* ProactiveAudioManager.swift in Sources */,
 				A1000000000000000000B008 /* OpenAILiveClient.swift in Sources */,
+				A1000000000000000000B030 /* GlassHookTheme.swift in Sources */,
+				A1000000000000000000B031 /* MemoryStore.swift in Sources */,
+				A1000000000000000000B032 /* LiveSessionView.swift in Sources */,
+				A1000000000000000000B033 /* BrainMemoryView.swift in Sources */,
+				A1000000000000000000B034 /* TranscriptSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -256,7 +276,7 @@
 				CLIENT_TOKEN = "";
 				CODE_SIGN_ENTITLEMENTS = GlassHook/GlassHook.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -267,7 +287,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.3.0;
 				META_APP_ID = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.glasshook.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -285,7 +305,7 @@
 				CLIENT_TOKEN = "";
 				CODE_SIGN_ENTITLEMENTS = GlassHook/GlassHook.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -296,7 +316,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.2.0;
+				MARKETING_VERSION = 1.3.0;
 				META_APP_ID = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.glasshook.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Voice remember/forget: POST /grokbot handles memory requests locally ("lembra que ...", "anota que ...", "remember that ...", "esquece que ...", "apaga da memória ...", "forget that ...", or "brain": "memory") in milliseconds without calling a webhook. Because the current iOS app does not read the /grokbot response body, the confirmation is delivered through the existing speak channel and presented in the active voice session. If the voice model does not delegate, the same request is picked up from the /log transcript a few seconds later. Casual phrases such as "esquece isso" are not treated as forget requests.
 - GET /health now includes memory_facts.
 - bridge/memory.example.json. bridge/memory.json and bridge/recent_turns.json are ignored by git.
+- iOS app: new SV-3 Studio Light UI (Concept A), light-first even when the system is in dark mode, built on the shared design system (`GlassHookTheme.swift`, `HairlineCard`, `LiveStatusPill`). Three screens in a single navigation stack without a tab bar: Live Session (indigo voice orb and waveform, glasses status, Grok Voice / GPT-Live switch, brain chip, Glasses POV camera card, start/stop session), Brain & Memory, and Transcript & Settings (chat-style transcript, Bridge, Meta Glasses and preferences). All earlier controls and settings are still available.
+- iOS app: the Brain & Memory screen uses the bridge memory API. It lists saved facts, adds a fact (`POST /memory`), deletes a fact with the trash button or a swipe (`DELETE /memory/<id>`), and clears recent turns (`DELETE /memory/recent`).
+- iOS app: logs the app version and build at startup, and logs `session.commentary.appended` events from GPT-Live.
+- iOS app version `1.3.0` (build 6).
 
 ## [1.2.0] - 2026-12-19
 

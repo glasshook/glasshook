@@ -744,6 +744,9 @@ final class OpenAILiveClient: ObservableObject {
             log.add("⚪ GPT-Live: sessão encerrada pelo servidor")
             if shouldStayRunning { handleDrop("sessão encerrada pelo servidor") }
 
+        case "session.commentary.appended":
+            log.add("🗣️ [GPT-Live] session.commentary.appended")
+
         case "error":
             let error = event["error"] as? [String: Any]
             let message = error?["message"] as? String ?? event["message"] as? String ?? "erro desconhecido"

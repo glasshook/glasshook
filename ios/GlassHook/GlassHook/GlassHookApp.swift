@@ -9,6 +9,10 @@ struct GlassHookApp: App {
     @StateObject private var proactive: ProactiveAudioManager
 
     init() {
+        let info = Bundle.main.infoDictionary
+        let shortVersion = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let buildVersion = info?["CFBundleVersion"] as? String ?? "?"
+        AppLog.shared.add("GlassHook \(shortVersion) (\(buildVersion))")
         let savedBridgeURL = UserDefaults.standard.string(forKey: BridgeDefaults.urlKey) ?? ""
         AppLog.shared.add(savedBridgeURL.isEmpty
             ? "🌐 Bridge URL: (não configurada — informe em Bridge)"
@@ -34,6 +38,8 @@ struct GlassHookApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(glasses: glasses, grok: grok, openAI: openAI, proactive: proactive)
+                // Concept A · SV-3 Studio Light is light-first: same look in system dark mode.
+                .preferredColorScheme(.light)
                 .onOpenURL { url in
                     glasses.handleOpenURL(url)
                 }

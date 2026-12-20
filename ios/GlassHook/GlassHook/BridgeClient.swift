@@ -208,7 +208,50 @@ struct BridgeClient: Sendable {
         }
     }
 
+    // MARK: Memory (bridge v1.3.0)
+
+    /// GET /memory: saved facts + recent-turn count.
+    func memory() async throws -> MemoryListResponse {
+        try await request("GET", "/memory", body: Optional<[String: String]>.none, timeout: 8)
+    }
+
+    /// POST /memory {"fact", "category"}: 201 when created, 200 when a near-duplicate already existed.
+    func addMemory(fact: String, category: String = "general") async throws -> MemoryAddResponse {
+        try await request("POST", "/memory", body: ["fact": fact, "category": category], timeout: 10)
+    }
+
+    /// DELETE /memory/<id> (id percent-encoded as a single path segment).
+    func deleteMemory(id: String) async throws {
+        let _: MemoryActionResponse = try await request(
+            "DELETE", "/memory/" + Self.encodePathSegment(id), body: Optional<[String: String]>.none, timeout: 8)
+    }
+
+    /// DELETE /memory/recent -> number of recent turns cleared.
+    func clearRecentTurns() async throws -> Int {
+        let r: MemoryActionResponse = try await request(
+            "DELETE", "/memory/recent", body: Optional<[String: String]>.none, timeout: 8)
+        return r.cleared ?? 0
+    }
+
+    /// Percent-encodes a value as one path segment ("/", "?", "#", "%" and ";" included).
+    static func encodePathSegment(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#%;")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
     // MARK: Plumbing
+
+    /// Appends an already percent-encoded path ("/x/y") to the base URL without re-encoding it.
+    private static func url(_ base: URL, _ path: String) -> URL {
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return base.appendingPathComponent(String(path.dropFirst()))
+        }
+        var basePath = components.percentEncodedPath
+        while basePath.hasSuffix("/") { basePath.removeLast() }
+        components.percentEncodedPath = basePath + (path.hasPrefix("/") ? path : "/" + path)
+        return components.url ?? base.appendingPathComponent(String(path.dropFirst()))
+    }
 
     private func request<Body: Encodable & Sendable, Response: Decodable & Sendable>(
         _ method: String, _ path: String, body: Body?, timeout: TimeInterval
@@ -219,7 +262,7 @@ struct BridgeClient: Sendable {
 
         for (index, base) in bases.enumerated() {
             let isLast = index == bases.count - 1
-            var req = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
+            var req = URLRequest(url: Self.url(base, path))
             req.httpMethod = method
             // Give earlier candidates a bounded wait; the last one gets the full timeout.
             req.timeoutInterval = isLast ? timeout : min(timeout, 8)
@@ -252,6 +295,56 @@ struct BridgeClient: Sendable {
         }
         throw lastError
     }
+}
+
+// MARK: - Persistent memory (bridge v1.3.0)
+
+/// One durable fact stored by the bridge (GET /memory).
+struct MemoryFact: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let fact: String
+    let category: String?
+    let created_at: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, fact, category, created_at
+    }
+
+    init(id: String, fact: String, category: String? = nil, created_at: String? = nil) {
+        self.id = id
+        self.fact = fact
+        self.category = category
+        self.created_at = created_at
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let s = try? c.decode(String.self, forKey: .id) {
+            id = s
+        } else {
+            id = String(try c.decode(Int.self, forKey: .id))
+        }
+        fact = (try? c.decodeIfPresent(String.self, forKey: .fact)) ?? ""
+        category = (try? c.decodeIfPresent(String.self, forKey: .category)) ?? nil
+        created_at = (try? c.decodeIfPresent(String.self, forKey: .created_at)) ?? nil
+    }
+}
+
+struct MemoryListResponse: Decodable, Sendable {
+    let ok: Bool?
+    let facts: [MemoryFact]?
+    let recent_turns_count: Int?
+}
+
+struct MemoryAddResponse: Decodable, Sendable {
+    let ok: Bool?
+    let created: Bool?
+    let fact: MemoryFact?
+}
+
+struct MemoryActionResponse: Decodable, Sendable {
+    let ok: Bool?
+    let cleared: Int?
 }
 
 // MARK: - Bridge Discovery (brains)
