@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Claude custom connector support: `POST /mcp/<MCP_URL_SECRET>` serves the MCP endpoint authorized by a secret path, for clients that cannot send a bearer header. It is off unless `MCP_URL_SECRET` (32+ characters) is set, the secret is compared in constant time and redacted from logs, and `POST /mcp` with `SPEAK_BEARER_TOKEN` works as before.
+- `./run.sh connector` (`bridge/connector.py`): creates the secret, starts or restarts the bridge, checks that HTTPS port 443 is free, publishes only `/mcp/<secret>` with Tailscale Funnel, calls `glasses_status` through the public URL and prints the URL to paste into Claude. Also `url`, `status`, `rotate` and `off`.
+
+### Security
+
+- Tailscale Funnel guard: while `BRIDGE_TOKEN` is empty, requests arriving through Funnel (`Tailscale-Funnel-Request` header) can only reach `/mcp`, `/mcp/<secret>`, `/speak` and `/status`; all other routes answer 403, so publishing the whole port by mistake does not expose the app endpoints.
+
 ## [1.3.0] - 2026-12-19
 
 ### Added

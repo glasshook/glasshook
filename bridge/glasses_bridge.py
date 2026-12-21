@@ -21,6 +21,14 @@ Proactive audio (iOS app speaks queued text via AVSpeechSynthesizer)
   GET  /status         -> [Bearer SPEAK_BEARER_TOKEN] app / audio route snapshot
   POST /speak          -> [Bearer SPEAK_BEARER_TOKEN] {"text", "only_if_bluetooth"?, "voice"?}
   POST /mcp            -> [Bearer SPEAK_BEARER_TOKEN] MCP Streamable HTTP (JSON-RPC 2.0)
+  POST /mcp/<MCP_URL_SECRET> -> same MCP endpoint, authorized by the secret path instead of a
+                    header (for clients such as Claude custom connectors). Disabled unless
+                    MCP_URL_SECRET (>= 32 chars) is set; `./run.sh connector` sets it up.
+
+Tailscale Funnel guard: requests that arrive through Funnel (Tailscale-Funnel-Request header)
+may only reach endpoints that always require a secret (/mcp, /mcp/<secret>, /speak, /status)
+unless BRIDGE_TOKEN is set, so a `tailscale funnel` of the whole port cannot publish the open
+app endpoints.
 
 Secrets are never printed, logged or echoed back to clients.
 """
@@ -149,6 +157,7 @@ class Config:
         self.webhook_secret = get("WEBHOOK_SECRET") or get("GROKBOT_WEBHOOK_SECRET")
         self.bridge_token = get("BRIDGE_TOKEN")
         self.speak_bearer_token = get("SPEAK_BEARER_TOKEN")
+        self.mcp_url_secret = get("MCP_URL_SECRET")
         self.openai_api_key = get("OPENAI_API_KEY")
         try:
             self.port = int(get("BRIDGE_PORT") or get("PORT", "8799"))
@@ -319,6 +328,7 @@ def _scrub(text: str) -> str:
         CONFIG.webhook_secret,
         CONFIG.bridge_token,
         CONFIG.speak_bearer_token,
+        CONFIG.mcp_url_secret,
         CONFIG.openai_api_key,
     ):
         if secret and secret in text:
@@ -1726,6 +1736,12 @@ def mcp_dispatch(msg) -> dict | None:
     return _rpc_error(req_id, -32601, f"Method not found: {method[:80]}")
 
 
+MCP_URL_SECRET_MIN_LEN = 32
+# Tailscale Serve sets this header on requests that came in from the public internet via Funnel.
+FUNNEL_REQUEST_HEADER = "Tailscale-Funnel-Request"
+FUNNEL_SAFE_PATHS = frozenset({"/mcp", "/speak", "/status"})
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     server_version = "glasses-bridge/1.0"
     protocol_version = "HTTP/1.1"
@@ -1763,6 +1779,32 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return False
         supplied = auth[7:].strip()
         return bool(supplied) and hmac.compare_digest(supplied.encode(), token.encode())
+
+    @staticmethod
+    def _is_mcp_secret_path(path: str) -> bool:
+        """True for /mcp/<MCP_URL_SECRET>. Disabled if the secret is unset or shorter than 32 chars."""
+        secret = CONFIG.mcp_url_secret
+        if not secret or len(secret) < MCP_URL_SECRET_MIN_LEN or not path.startswith("/mcp/"):
+            return False
+        supplied = path[len("/mcp/"):]
+        return bool(supplied) and hmac.compare_digest(supplied.encode(), secret.encode())
+
+    def _funnel_blocked(self, path: str) -> bool:
+        """Refuse Funnel (public internet) traffic to app endpoints while BRIDGE_TOKEN is unset.
+
+        Only endpoints that always require a secret stay reachable through Funnel.
+        Sends the 403 itself and returns True when the request must stop here.
+        """
+        if not self.headers.get(FUNNEL_REQUEST_HEADER) or CONFIG.bridge_token:
+            return False
+        if path in FUNNEL_SAFE_PATHS or self._is_mcp_secret_path(path):
+            return False
+        self._drain_body()
+        self._send_json(
+            403,
+            {"ok": False, "error": "not available through Tailscale Funnel unless BRIDGE_TOKEN is set"},
+        )
+        return True
 
     def _send_unauthorized(self) -> None:
         self._send_json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="glasshook"'})
@@ -1879,8 +1921,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         status, payload = handle_speak(body)
         self._send_json(status, payload)
 
-    def _handle_mcp_post(self) -> None:
-        if not self._speak_authorized():
+    def _handle_mcp_post(self, path_authorized: bool = False) -> None:
+        if not (path_authorized or self._speak_authorized()):
             self._drain_body()
             self._send_unauthorized()
             return
@@ -1952,6 +1994,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = self._path()
+        if self._funnel_blocked(path):
+            return
         if path in ("/health", "/"):
             self._send_json(
                 200,
@@ -1997,7 +2041,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, status_snapshot())
             return
-        if path == "/mcp":
+        if path == "/mcp" or self._is_mcp_secret_path(path):
             self._send_json(405, {"error": "method not allowed; use POST"}, {"Allow": "POST"})
             return
         if path in ROUTES or path in ("/speak", "/client-status", "/openai/session"):
@@ -2007,11 +2051,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = self._path()
+        if self._funnel_blocked(path):
+            return
         if path == "/speak":
             self._handle_speak_post()
             return
         if path == "/mcp":
             self._handle_mcp_post()
+            return
+        if self._is_mcp_secret_path(path):
+            self._handle_mcp_post(path_authorized=True)
             return
         if path == "/client-status":
             self._handle_client_status()
@@ -2079,6 +2128,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:  # noqa: N802
         path = self._path()
+        if self._funnel_blocked(path):
+            return
         if path == "/memory/recent" or path.startswith("/memory/"):
             if not self._authorized():
                 self._send_json(401, {"ok": False, "error": "unauthorized"})

@@ -58,7 +58,8 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 | Path | Description |
 |---|---|
 | `bridge/glasses_bridge.py` | Bridge server, Python 3 standard library only (no dependencies), default port 8799 |
-| `bridge/run.sh` | `./run.sh` (foreground), `./run.sh bg`, `./run.sh stop`, `./run.sh status` |
+| `bridge/run.sh` | `./run.sh` (foreground), `./run.sh bg`, `./run.sh stop`, `./run.sh status`, `./run.sh connector` |
+| `bridge/connector.py` | Publishes the MCP endpoint for Claude custom connectors (Tailscale Funnel); run it through `./run.sh connector` |
 | `bridge/.env.example` | Configuration template (copy to `.env`) |
 | `bridge/brains.example.json` | Example list of backend brains for Bridge Discovery (copy to `bridge/brains.json`) |
 | `bridge/smoke_test.py` | Offline test: no secrets, no outbound calls |
@@ -82,9 +83,12 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 | `GET /status` | `SPEAK_BEARER_TOKEN` | — | app / audio-route snapshot |
 | `POST /speak` | `SPEAK_BEARER_TOKEN` | `{text, only_if_bluetooth?, voice?}` | queues text for the app to speak aloud |
 | `POST /mcp` | `SPEAK_BEARER_TOKEN` | JSON-RPC 2.0 | MCP Streamable HTTP |
+| `POST /mcp/<MCP_URL_SECRET>` | secret in the path | JSON-RPC 2.0 | Same MCP endpoint for clients that cannot send a header (Claude custom connectors). Off unless `MCP_URL_SECRET` (32+ chars) is set |
 
 \* Required only when `BRIDGE_TOKEN` is set (send `X-Bridge-Token: <token>` or `Authorization: Bearer <token>`).
 `/speak`, `/status` and `/mcp` always require `Authorization: Bearer <SPEAK_BEARER_TOKEN>` and return 401 if it is not configured.
+
+**Tailscale Funnel guard:** requests that reach the bridge through [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) (the public internet) can only use `/mcp`, `/mcp/<MCP_URL_SECRET>`, `/speak` and `/status` while `BRIDGE_TOKEN` is empty; every other route answers 403. This keeps the app endpoints (which spend your API keys) private even if the whole port is published by mistake. Set `BRIDGE_TOKEN` if you deliberately want the app endpoints reachable through Funnel.
 
 ### Bridge Discovery (brains)
 
@@ -183,6 +187,7 @@ Configuration (`bridge/.env`):
 | `WEBHOOK_URL` / `WEBHOOK_SECRET` | Agent webhook for delegated actions (`POST /grokbot`) |
 | `BRIDGE_TOKEN` | Optional shared token between the app and the bridge |
 | `SPEAK_BEARER_TOKEN` | Bearer token for `/speak`, `/status`, `/mcp` |
+| `MCP_URL_SECRET` | Secret path for `POST /mcp/<secret>` (Claude custom connectors). Created by `./run.sh connector`; leave empty to disable |
 | `BRIDGE_PORT` | Listen port (default 8799) |
 | `HOST` | Bind address (default `0.0.0.0`) |
 | `ASSISTANT_INSTRUCTIONS` / `ASSISTANT_INSTRUCTIONS_FILE` | Override the GPT-Live system prompt (e.g. language or persona) |
@@ -194,7 +199,43 @@ Never commit `.env`. The bridge never logs secrets.
 
 To reach the bridge away from home (for example over cellular), install [Tailscale](https://tailscale.com) on the bridge host and on the iPhone, then use the host's Tailscale IP or MagicDNS name as the bridge URL (`http://<tailscale-ip>:8799`). The app allows plain HTTP on the local network (`NSAllowsLocalNetworking`). If you use plain HTTP to a host that iOS does not treat as local, add an App Transport Security exception for that host in `Info.plist`, or put the bridge behind HTTPS.
 
-### 3. iOS app
+### 3. Connect Claude (custom connector, optional)
+
+Claude can call `glasses_status` and `glasses_speak` from the cloud (claude.ai, the Claude apps) through a custom connector. Claude's connector form takes a URL, not a bearer header, so the bridge serves MCP on a secret path and Tailscale Funnel publishes only that path over HTTPS.
+
+Requirements: [Tailscale](https://tailscale.com/download) installed and signed in on the bridge host, with MagicDNS and HTTPS certificates enabled (the defaults for new tailnets).
+
+```bash
+cd bridge
+./run.sh connector
+```
+
+This creates `MCP_URL_SECRET` in `.env`, starts or restarts the bridge, publishes only `/mcp/<secret>` on port 443 with Funnel, calls `glasses_status` through the public URL, and prints the URL to paste:
+
+1. In Claude: **Settings → Connectors → Add custom connector**.
+2. Paste the URL printed by the command (`https://<device>.<tailnet>.ts.net/mcp/<secret>`), leave the OAuth fields empty, and add it.
+
+The first time, Tailscale may print a link to enable Funnel on your tailnet; open it and the command continues. A new Funnel name can take a few minutes to resolve on the public internet.
+
+| Command | What it does |
+|---|---|
+| `./run.sh connector` | Set up (safe to run again) and print the URL |
+| `./run.sh connector url` | Print the URL |
+| `./run.sh connector status` | Show what is published and whether port 443 is free |
+| `./run.sh connector rotate` | Replace the secret, republish, print the new URL (re-add the connector in Claude) |
+| `./run.sh connector off` | Stop publishing; the bridge keeps running |
+
+Security notes:
+
+- The URL is a password. Anyone who has it can read the glasses status and make the glasses speak, and nothing else. Rotate it if it leaks.
+- Only `/mcp/<secret>` is published; the rest of the bridge stays private, and the Funnel guard above blocks the app endpoints even if the whole port is published by mistake.
+- The secret is redacted from the bridge log.
+
+**Port 443 is taken.** Use port 443 for the connector: in testing, Claude's connector backend never reached a Funnel URL on port 10000 (no request arrived), while the same URL worked from the public internet. Funnel also publishes a whole port, so the connector cannot share 443 with another service. If `./run.sh connector` reports that 443 is in use, move the other service to a different port (for example `tailscale serve --https=8443 ...`) and run it again. If that service cannot move, run the connector on a separate Tailscale node (for example a second `tailscaled` in userspace mode with its own `--statedir` and `--socket`, or another always-on machine in your tailnet that forwards to the bridge); that node gets its own name with 443 free.
+
+**Without Tailscale:** any HTTPS tunnel that gives a stable URL on port 443 works, as long as it forwards only `/mcp/<secret>` to `http://127.0.0.1:8799/mcp/<secret>`. Avoid tunnels whose URL changes on every restart, because you would have to re-add the connector each time.
+
+### 4. iOS app
 
 Requirements: macOS with Xcode 26.4+ (Swift 6), an iPhone on iOS 17.2+, Meta smart glasses paired with the Meta AI app.
 

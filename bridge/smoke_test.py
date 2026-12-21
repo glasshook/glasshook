@@ -42,9 +42,11 @@ base = f"http://127.0.0.1:{port}"
 failures = 0
 
 
-def call(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+def call(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + path, data=data, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
     if data is not None:
         req.add_header("Content-Type", "application/json")
     try:
@@ -328,6 +330,57 @@ try:
     s, j = call("GET", "/health")
     check("GET /health stays open with token set", s == 200, {"status": s})
     gb.CONFIG.bridge_token = ""
+
+    # MCP secret URL path (dummy values, not real secrets).
+    mcp_init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "smoke", "version": "0"}}}
+    mcp_list = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+    secret = "s" * 40
+    gb.CONFIG.speak_bearer_token = "dummy-speak-token"
+    gb.CONFIG.mcp_url_secret = ""
+    s, j = call("POST", "/mcp/" + secret, mcp_list)
+    check("POST /mcp/<secret> with MCP_URL_SECRET unset -> 404", s == 404, {"status": s})
+    gb.CONFIG.mcp_url_secret = "short-secret"
+    s, j = call("POST", "/mcp/short-secret", mcp_list)
+    check("POST /mcp/<secret> with secret < 32 chars -> 404", s == 404, {"status": s})
+    gb.CONFIG.mcp_url_secret = secret
+    s, j = call("POST", "/mcp/" + secret, mcp_init)
+    check("POST /mcp/<secret> initialize -> 200", s == 200 and "result" in j, {"status": s})
+    s, j = call("POST", "/mcp/" + secret, mcp_list)
+    names = [t.get("name") for t in (j.get("result") or {}).get("tools", [])]
+    check("POST /mcp/<secret> tools/list", s == 200 and "glasses_status" in names and "glasses_speak" in names, names)
+    s, j = call("POST", "/mcp/" + secret[:-1] + "x", mcp_list)
+    check("POST /mcp/<wrong secret> -> 404", s == 404, {"status": s})
+    s, j = call("GET", "/mcp/" + secret)
+    check("GET /mcp/<secret> -> 405", s == 405, {"status": s})
+    s, j = call("POST", "/mcp", mcp_list)
+    check("POST /mcp without bearer still -> 401", s == 401, {"status": s})
+    s, j = call("POST", "/mcp", mcp_list, {"Authorization": "Bearer dummy-speak-token"})
+    check("POST /mcp with bearer -> 200", s == 200, {"status": s})
+
+    # Tailscale Funnel guard (header set by Tailscale Serve on public traffic).
+    funnel = {"Tailscale-Funnel-Request": "?1"}
+    s, j = call("POST", "/session", {}, funnel)
+    check("Funnel POST /session without BRIDGE_TOKEN -> 403", s == 403, {"status": s})
+    s, j = call("GET", "/health", None, funnel)
+    check("Funnel GET /health without BRIDGE_TOKEN -> 403", s == 403, {"status": s})
+    s, j = call("DELETE", "/memory/recent", None, funnel)
+    check("Funnel DELETE /memory/recent without BRIDGE_TOKEN -> 403", s == 403, {"status": s})
+    s, j = call("POST", "/mcp/" + secret, mcp_list, funnel)
+    check("Funnel POST /mcp/<secret> -> 200", s == 200, {"status": s})
+    s, j = call("POST", "/mcp", mcp_list, {**funnel, "Authorization": "Bearer dummy-speak-token"})
+    check("Funnel POST /mcp with bearer -> 200", s == 200, {"status": s})
+    s, j = call("GET", "/status", None, funnel)
+    check("Funnel GET /status without bearer -> 401 (not 403)", s == 401, {"status": s})
+    gb.CONFIG.bridge_token = "dummy-test-token"
+    s, j = call("GET", "/health", None, funnel)
+    check("Funnel GET /health with BRIDGE_TOKEN set -> 200", s == 200, {"status": s})
+    s, j = call("POST", "/session", {}, funnel)
+    check("Funnel POST /session with BRIDGE_TOKEN set, no token -> 401", s == 401, {"status": s})
+    gb.CONFIG.bridge_token = ""
+    gb.CONFIG.speak_bearer_token = ""
+    gb.CONFIG.mcp_url_secret = ""
 
     # Output-text extraction unit checks.
     check(

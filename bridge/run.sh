@@ -4,6 +4,8 @@
 #   ./run.sh bg       -> background (bridge.pid + bridge.log)
 #   ./run.sh stop     -> stop background instance
 #   ./run.sh status   -> show status (+ /health)
+#   ./run.sh connector [on|url|status|rotate|off]
+#                     -> publish /mcp for Claude custom connectors (Tailscale Funnel, port 443)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,8 +78,12 @@ case "${1:-fg}" in
       exit 1
     fi
     ;;
+  connector)
+    shift
+    exec "$PY" "$DIR/connector.py" "$@"
+    ;;
   *)
-    echo "usage: $0 [fg|bg|stop|status]" >&2
+    echo "usage: $0 [fg|bg|stop|status|connector]" >&2
     exit 2
     ;;
 esac
