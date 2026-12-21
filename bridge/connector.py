@@ -21,6 +21,11 @@ What "on" does:
      Claude > Settings > Connectors > Add custom connector.
 
 The URL contains the secret: treat it like a password. `rotate` replaces it.
+
+Environment:
+  TAILSCALE         path to the tailscale CLI (default: from PATH, or the macOS app)
+  TAILSCALE_SOCKET  tailscaled socket to use, for a second tailscaled dedicated to the
+                    connector when port 443 is taken on the main node (see README)
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -148,23 +154,24 @@ def ensure_bridge(port: int, secret: str) -> None:
 
 # --------------------------------------------------------------------------- tailscale
 
-def tailscale_cli() -> str:
+def tailscale_cli() -> list[str]:
     found = os.environ.get("TAILSCALE") or shutil.which("tailscale")
-    if found:
-        return found
-    if Path(MAC_APP_CLI).exists():
-        return MAC_APP_CLI
-    raise ConnectorError("Tailscale is not installed. Install it from https://tailscale.com/download and sign in.")
+    if not found and Path(MAC_APP_CLI).exists():
+        found = MAC_APP_CLI
+    if not found:
+        raise ConnectorError("Tailscale is not installed. Install it from https://tailscale.com/download and sign in.")
+    sock = os.environ.get("TAILSCALE_SOCKET", "").strip()
+    return [found, f"--socket={sock}"] if sock else [found]
 
 
-def ts_json(cli: str, *args: str) -> dict:
-    p = subprocess.run([cli, *args, "--json"], capture_output=True, text=True)
+def ts_json(cli: list[str], *args: str) -> dict:
+    p = subprocess.run([*cli, *args, "--json"], capture_output=True, text=True)
     if p.returncode != 0:
         raise ConnectorError(f"`tailscale {' '.join(args)}` failed: {p.stderr.strip() or p.stdout.strip()}")
     return json.loads(p.stdout or "{}")
 
 
-def ts_hostname(cli: str) -> str:
+def ts_hostname(cli: list[str]) -> str:
     st = ts_json(cli, "status")
     if st.get("BackendState") != "Running":
         raise ConnectorError(f"Tailscale is not connected (state: {st.get('BackendState')}). Run `tailscale up`.")
@@ -209,13 +216,13 @@ def _port_busy_msg(host: str, why: str) -> str:
     )
 
 
-def funnel_on(cli: str, host: str, port: int, secret: str) -> None:
+def funnel_on(cli: list[str], host: str, port: int, secret: str) -> None:
     serve = ts_json(cli, "serve", "status")
     check_port_free(serve, host, port)
     target = f"/mcp/{secret}"
     for stale in our_handlers(serve, host, port):
         if stale != target:  # an older secret after `rotate`
-            subprocess.run([cli, "funnel", f"--https={HTTPS_PORT}", f"--set-path={stale}", "off"],
+            subprocess.run([*cli, "funnel", f"--https={HTTPS_PORT}", f"--set-path={stale}", "off"],
                            capture_output=True)
     funnel_hosts = serve.get("AllowFunnel") or {}
     if target in our_handlers(serve, host, port) and funnel_hosts.get(f"{host}:{HTTPS_PORT}"):
@@ -223,7 +230,7 @@ def funnel_on(cli: str, host: str, port: int, secret: str) -> None:
     print("Publishing only the MCP path with Tailscale Funnel.")
     print("If Tailscale prints a link, open it to enable Funnel on your tailnet; this waits until you do.")
     p = subprocess.run(
-        [cli, "funnel", "--bg", f"--https={HTTPS_PORT}", f"--set-path={target}",
+        [*cli, "funnel", "--bg", f"--https={HTTPS_PORT}", f"--set-path={target}",
          f"http://127.0.0.1:{port}{target}"],
         capture_output=True, text=True,
     )
@@ -232,18 +239,22 @@ def funnel_on(cli: str, host: str, port: int, secret: str) -> None:
         raise ConnectorError(f"tailscale funnel failed:\n{out.strip()}")
 
 
-def funnel_off(cli: str, host: str, port: int) -> int:
+def funnel_off(cli: list[str], host: str, port: int) -> int:
     serve = ts_json(cli, "serve", "status")
     paths = our_handlers(serve, host, port)
     for path in paths:
-        subprocess.run([cli, "funnel", f"--https={HTTPS_PORT}", f"--set-path={path}", "off"],
+        subprocess.run([*cli, "funnel", f"--https={HTTPS_PORT}", f"--set-path={path}", "off"],
                        capture_output=True, check=False)
     return len(paths)
 
 
-def verify_public(url: str) -> dict:
-    """Call glasses_status through the published URL (retries while the certificate is issued)."""
-    last = ""
+def verify_public(url: str) -> dict | None:
+    """Call glasses_status through the published URL (retries while the certificate is issued).
+
+    Returns None when only this machine cannot resolve the name yet (a brand-new node name can
+    take a few minutes to reach the local resolver even though public DNS already has it).
+    """
+    last, unresolved = "", False
     for _ in range(12):
         try:
             status, body = _rpc(url, "tools/call", {"name": "glasses_status", "arguments": {}}, timeout=20)
@@ -252,8 +263,11 @@ def verify_public(url: str) -> dict:
                 return json.loads(text)
             last = f"HTTP {status}"
         except (urllib.error.URLError, OSError) as e:
-            last = type(e).__name__
+            unresolved = isinstance(getattr(e, "reason", None), socket.gaierror)
+            last = "name not resolvable from this machine yet" if unresolved else type(e).__name__
         time.sleep(5)
+    if unresolved:
+        return None
     raise ConnectorError(f"The published URL did not answer ({last}). Run `./run.sh connector status` and try again in a minute.")
 
 
@@ -277,8 +291,12 @@ def cmd_on(rotate: bool = False) -> int:
     funnel_on(cli, host, port, secret)
     url = f"https://{host}/mcp/{secret}"
     status = verify_public(url)
-    print(f"\nglasses_status through the published URL: app_online={status.get('app_online')}, "
-          f"glasses_connected={status.get('glasses_connected')}")
+    if status is None:
+        print("\nwarning: this machine cannot resolve the new name yet, so the self-check was skipped. "
+              "Funnel is set up; check again later with `./run.sh connector status`.")
+    else:
+        print(f"\nglasses_status through the published URL: app_online={status.get('app_online')}, "
+              f"glasses_connected={status.get('glasses_connected')}")
     print("\nPaste this into Claude > Settings > Connectors > Add custom connector (leave OAuth fields empty):\n")
     print(f"  {url}\n")
     print("This URL is a password. Rotate it with `./run.sh connector rotate`; stop with `./run.sh connector off`.")

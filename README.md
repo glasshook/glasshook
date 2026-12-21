@@ -231,7 +231,17 @@ Security notes:
 - Only `/mcp/<secret>` is published; the rest of the bridge stays private, and the Funnel guard above blocks the app endpoints even if the whole port is published by mistake.
 - The secret is redacted from the bridge log.
 
-**Port 443 is taken.** Use port 443 for the connector: in testing, Claude's connector backend never reached a Funnel URL on port 10000 (no request arrived), while the same URL worked from the public internet. Funnel also publishes a whole port, so the connector cannot share 443 with another service. If `./run.sh connector` reports that 443 is in use, move the other service to a different port (for example `tailscale serve --https=8443 ...`) and run it again. If that service cannot move, run the connector on a separate Tailscale node (for example a second `tailscaled` in userspace mode with its own `--statedir` and `--socket`, or another always-on machine in your tailnet that forwards to the bridge); that node gets its own name with 443 free.
+**Port 443 is taken.** Use port 443 for the connector: in testing, Claude's connector backend never reached a Funnel URL on port 10000 (no request arrived), while the same URL worked from the public internet. Funnel also publishes a whole port, so the connector cannot share 443 with another service. If `./run.sh connector` reports that 443 is in use, move the other service to a different port (for example `tailscale serve --https=8443 ...`) and run it again. If that service cannot move, give the connector its own Tailscale node on the same machine. It gets its own name with 443 free:
+
+```bash
+mkdir -p ~/.glasshook-tailscale && chmod 700 ~/.glasshook-tailscale
+tailscaled --tun=userspace-networking --statedir="$HOME/.glasshook-tailscale" \
+  --socket="$HOME/.glasshook-tailscale/tailscaled.sock" --port=0 &
+tailscale --socket="$HOME/.glasshook-tailscale/tailscaled.sock" up --hostname=glasshook-mcp   # open the login link
+TAILSCALE_SOCKET="$HOME/.glasshook-tailscale/tailscaled.sock" ./run.sh connector
+```
+
+Keep that `tailscaled` running (for example with a launchd agent or systemd unit), and pass the same `TAILSCALE_SOCKET` to the other `connector` subcommands.
 
 **Without Tailscale:** any HTTPS tunnel that gives a stable URL on port 443 works, as long as it forwards only `/mcp/<secret>` to `http://127.0.0.1:8799/mcp/<secret>`. Avoid tunnels whose URL changes on every restart, because you would have to re-add the connector each time.
 
