@@ -987,7 +987,7 @@ HA_TOOLS_MAX_ROUNDS = 4
 HA_TOOLS_CACHE_SECONDS = 600
 HA_TOOL_RESULT_MAX_CHARS = 6000
 _HA_TOOLS_CACHE: dict[str, tuple[float, list[dict]]] = {}
-HA_TOOLS_DEFAULT_MODELS = {"openai": "gpt-5.4-nano", "xai": "grok-4.20-non-reasoning"}
+HA_TOOLS_DEFAULT_MODELS = {"openai": "gpt-5.4-nano", "xai": "grok-4.20-0309-non-reasoning"}
 HA_TOOLS_SYSTEM = (
     "You control a smart home through Home Assistant tools. Use the tools to read states or act; never "
     "guess a state. Only change a device when the user clearly asks for a change; a question (e.g. "
