@@ -318,6 +318,139 @@ try:
         import shutil as _shutil
         _shutil.rmtree(cli_dir, ignore_errors=True)
 
+    # ---- Home Assistant brains (local fake Home Assistant, dummy token, no outbound calls) ----
+    from http.server import BaseHTTPRequestHandler
+
+    ha_calls: list = []
+
+    class FakeHA(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # quiet
+            pass
+
+        def _reply(self, status, obj):
+            raw = json.dumps(obj).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.headers.get("Authorization") != "Bearer dummy-ha-token":
+                return self._reply(401, {"message": "unauthorized"})
+            if self.path == "/api/config":
+                return self._reply(200, {"version": "2026.12.1", "location_name": "Casa", "language": "pt-BR"})
+            self._reply(404, {})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            ha_calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+            if self.headers.get("Authorization") != "Bearer dummy-ha-token":
+                return self._reply(401, {"message": "unauthorized"})
+            text = body.get("text", "")
+            if "liga" in text or "turn on" in text:
+                return self._reply(200, {"conversation_id": "conv-1", "continue_conversation": False, "response": {
+                    "response_type": "action_done", "language": "pt-BR",
+                    "data": {"success": [{"name": "Luz da sala", "type": "entity", "id": "light.sala"}], "failed": []},
+                    "speech": {"plain": {"speech": "Luz da sala ligada", "extra_data": None}}}})
+            return self._reply(200, {"conversation_id": "conv-2", "continue_conversation": False, "response": {
+                "response_type": "error", "language": "pt-BR", "data": {"code": "no_intent_match"},
+                "speech": {"plain": {"speech": "Desculpe, não entendi", "extra_data": None}}}})
+
+    ha_server = ThreadingHTTPServer(("127.0.0.1", 0), FakeHA)
+    ha_server.daemon_threads = True
+    threading.Thread(target=ha_server.serve_forever, daemon=True).start()
+    ha_tmp = tempfile.mkdtemp(prefix="glasshook-ha-")
+    ha_brains = os.path.join(ha_tmp, "brains.json")
+    with open(ha_brains, "w", encoding="utf-8") as f:
+        json.dump({"brains": [
+            {"id": "auto", "name": "Auto", "description": "Default", "default": True},
+            {"id": "home", "name": "Casa", "description": "Home Assistant", "type": "home_assistant",
+             "language": "pt-BR", "auto_route": True},
+        ]}, f)
+    saved_env = {k: os.environ.get(k) for k in ("BRAINS_CONFIG", "HA_URL", "HA_TOKEN")}
+    real_ha_setting = gb._ha_setting
+    os.environ["BRAINS_CONFIG"] = ha_brains
+    gb._ha_setting = lambda name: {"HA_URL": f"http://127.0.0.1:{ha_server.server_address[1]}/api/",
+                                   "HA_TOKEN": "dummy-ha-token"}.get(name, "")
+    spoken: list = []
+    real_speak = gb.speak
+    gb.speak = lambda text, only_if_bluetooth=True, voice=gb.DEFAULT_VOICE: spoken.append(text) or {"delivered": True}
+    hook_calls: list = []
+    real_post2 = gb._post_json
+
+    def post_spy(url, payload, bearer, timeout):
+        if "/api/conversation/process" in url:
+            return real_post2(url, payload, bearer, timeout)
+        hook_calls.append(url)
+        return 200, {"ok": True}
+
+    gb._post_json = post_spy
+    gb.CONFIG.webhook_secret = "dummy-default-secret"
+    try:
+        s, j = call("GET", "/health")
+        check("GET /health has_home_assistant", s == 200 and j.get("has_home_assistant") is True, j)
+        s, j = call("GET", "/brains")
+        check("GET /brains lists type home_assistant, no HA settings exposed",
+              s == 200 and any(b.get("type") == "home_assistant" for b in j.get("brains", []))
+              and "dummy-ha-token" not in json.dumps(j) and "auto_route" not in json.dumps(j), j)
+        s, j = call("GET", "/home-assistant/check")
+        check("GET /home-assistant/check -> ok with version", s == 200 and j.get("ok") is True
+              and j.get("version") == "2026.12.1" and j.get("brains") == ["home"], j)
+        s, j = call("POST", "/grokbot", {"command": "liga a luz da sala", "brain": "home", "reply_inline": True})
+        c0 = ha_calls[-1] if ha_calls else {}
+        check("POST /grokbot brain=home -> HA reply inline, no SSE speak",
+              s == 200 and j.get("ok") is True and j.get("reply") == "Luz da sala ligada"
+              and j.get("response_type") == "action_done" and j.get("success") == ["Luz da sala"]
+              and c0.get("path") == "/api/conversation/process" and c0.get("auth") == "Bearer dummy-ha-token"
+              and c0.get("body", {}).get("language") == "pt-BR" and not spoken,
+              {"status": s, "json": j, "call": c0})
+        s, j = call("POST", "/grokbot", {"command": "liga a luz de novo", "brain": "Casa"})
+        c1 = ha_calls[-1] if ha_calls else {}
+        check("POST /grokbot brain=Casa (name) -> continues conversation, legacy app gets SSE speak",
+              s == 200 and c1.get("body", {}).get("conversation_id") == "conv-1" and spoken == ["Luz da sala ligada"],
+              {"status": s, "call": c1, "spoken": spoken})
+        s, j = call("POST", "/grokbot", {"command": "nova sessão, liga a luz", "brain": "home", "reply_inline": True})
+        c2 = ha_calls[-1] if ha_calls else {}
+        check("'nova sessão' starts a fresh HA conversation", "conversation_id" not in c2.get("body", {}), c2)
+        n_hook = len(hook_calls)
+        s, j = call("POST", "/grokbot", {"command": "turn on the kitchen lights", "brain": "auto", "reply_inline": True})
+        check("auto_route: default brain + home words -> Home Assistant, webhook not called",
+              s == 200 and j.get("auto_routed") is True and len(hook_calls) == n_hook, {"status": s, "json": j})
+        s, j = call("POST", "/grokbot", {"command": "turn off the lights in narnia", "reply_inline": True})
+        check("auto_route: HA no_intent_match -> falls back to default webhook",
+              s == 200 and len(hook_calls) == n_hook + 1 and "reply" not in j, {"status": s, "json": j})
+        s, j = call("POST", "/grokbot", {"command": "write a poem", "brain": "auto"})
+        check("auto_route: non-home request never reaches HA", len(hook_calls) == n_hook + 2
+              and all("poem" not in c.get("body", {}).get("text", "") for c in ha_calls), {"status": s})
+        s, j = call("POST", "/grokbot", {"command": "o que é isso", "brain": "home", "reply_inline": True})
+        check("POST /grokbot brain=home, HA error -> ok with handled=false + error_code",
+              s == 200 and j.get("handled") is False and j.get("error_code") == "no_intent_match"
+              and j.get("reply") == "Desculpe, não entendi", j)
+        gb._ha_setting = lambda name: {"HA_URL": f"http://127.0.0.1:{ha_server.server_address[1]}",
+                                       "HA_TOKEN": "wrong"}.get(name, "")
+        s, j = call("POST", "/grokbot", {"command": "liga a luz", "brain": "home"})
+        check("POST /grokbot brain=home, bad token -> 502 with clear error",
+              s == 502 and j.get("ok") is False and "token" in j.get("error", ""), {"status": s, "json": j})
+        gb._ha_setting = lambda name: ""
+        s, j = call("POST", "/grokbot", {"command": "liga a luz", "brain": "home"})
+        check("POST /grokbot brain=home, not configured -> 503", s == 503 and "HA_URL" in j.get("error", ""), j)
+        s, j = call("GET", "/home-assistant/check")
+        check("GET /home-assistant/check not configured", s == 200 and j.get("configured") is False, j)
+    finally:
+        gb._ha_setting = real_ha_setting
+        gb.speak = real_speak
+        gb._post_json = real_post2
+        gb.CONFIG.webhook_secret = ""
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        ha_server.shutdown()
+        ha_server.server_close()
+
     s, j = call("GET", "/nope")
     check("GET /nope -> 404", s == 404, {"status": s, "json": j})
 

@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
+### Added
+
+- Home Assistant brains: a brain with `"type": "home_assistant"` sends the spoken command to Home Assistant's Assist conversation API (`POST /api/conversation/process`) using `HA_URL` and `HA_TOKEN` from `bridge/.env`. No Home Assistant add-on is needed, only entities exposed to Assist can be controlled, and any Assist conversation agent can be chosen with `agent_id` (built-in or LLM). Optional fields: `agent_id`, `language`, `auto_route`, `speak_reply`, `url_env`, `token_env`, `timeout_sec`.
+- `POST /grokbot` for a Home Assistant brain answers synchronously with `{reply, handled, response_type, continue_conversation, success, failed, error_code?}`. Follow-ups reuse Home Assistant's `conversation_id` for 5 minutes; "nova sessão" / "new session" starts over.
+- `auto_route`: requests to the default brain that sound like home control try Home Assistant first and fall back to the default webhook when Assist does not recognise them (`no_intent_match`, `no_valid_targets`).
+- `reply_inline` request flag: apps that present the reply themselves send it; for older apps the bridge speaks Home Assistant's answer through `GET /events` (`speak_reply`, default true).
+- The memory fast path ("lembra que ...") also honours `reply_inline`, so 1.4.0 apps hear the confirmation once, from the reply.
+- `GET /home-assistant/check` (protected by `BRIDGE_TOKEN` when set) tests `HA_URL` / `HA_TOKEN` without running a command. `GET /health` includes `has_home_assistant`. The Home Assistant token is scrubbed from logs.
+- README: Home Assistant setup, and a `rest_command` example so Home Assistant automations can speak in the glasses through `/speak`.
+- iOS app: reads the `/grokbot` reply. Grok Voice and GPT-Live now say what Home Assistant answered ("Luz da sala ligada") instead of "in progress", ask the follow-up when Home Assistant expects one, and tell the user when Home Assistant could not do it. The voice prompts send smart-home requests to the Home Assistant brain, and the brain list shows a house icon for it.
+- iOS app version `1.4.0` (build 7).
+
 ## [1.3.0] - 2026-12-19
 
 ### Added

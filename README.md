@@ -51,7 +51,8 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 |---|---|---|
 | **xAI Grok Voice** | WebSocket (`wss://api.grok.com/v1/realtime`) | Speech-to-speech. Vision via the `inspect_view` tool, which sends the latest glasses frame to `POST /vision` (xAI vision model). |
 | **OpenAI GPT-Live** (`gpt-live-1.2`) | WebRTC (audio + live video from the glasses camera) | SDP offer/answer exchanged through `POST /openai/session`. Delegated requests are forwarded to the agent webhook. |
-| **Backend agents** | Webhook (`WEBHOOK_URL`) and MCP (`POST /mcp`) | Any agent that accepts a JSON webhook, e.g. automation platforms, Home Assistant-style orchestrators, custom bots. |
+| **Backend agents** | Webhook (`WEBHOOK_URL`) and MCP (`POST /mcp`) | Any agent that accepts a JSON webhook, e.g. automation platforms or custom bots. |
+| **Home Assistant** | Assist conversation API (`HA_URL` + `HA_TOKEN`) | Control the entities you exposed to Assist by voice and hear Home Assistant's answer; automations can speak in the glasses through `/speak`. See [Home Assistant](#home-assistant). |
 
 ## Repository layout
 
@@ -68,12 +69,13 @@ API keys and webhook secrets stay on the bridge host (`bridge/.env`). The iOS ap
 
 | Route | Auth | Body | Response |
 |---|---|---|---|
-| `GET /health` | — | — | `{ok, version, has_xai_key, has_openai_key, has_webhook_secret, port}` |
+| `GET /health` | — | — | `{ok, version, has_xai_key, has_openai_key, has_webhook_secret, has_home_assistant, port}` |
 | `GET /brains` | `BRIDGE_TOKEN`* | — | `{brains: [{id, name, description, default, type}], default_brain}` (Bridge Discovery) |
 | `POST /session` | `BRIDGE_TOKEN`* | `{}` | `{client_secret, ws_url, expires_at}` (ephemeral xAI realtime token) |
 | `POST /openai/session` | `BRIDGE_TOKEN`* | `{sdp, voice?, with_video?, instructions?}` | `{ok, sdp, session_id}` (GPT-Live WebRTC answer) |
 | `POST /vision` | `BRIDGE_TOKEN`* | `{image_base64, question}` | `{ok, answer}` |
 | `POST /grokbot` | `BRIDGE_TOKEN`* | `{command, context, vision_summary, brain?}` | `{ok, status_code, brain?}` — forwarded to `WEBHOOK_URL` (or the brain's own `webhook_url`); for `claude_code` / `codex` brains: `{ok, queued, brain, brain_name, type, run_id}` |
+| `GET /home-assistant/check` | `BRIDGE_TOKEN`* | — | `{ok, configured, version, location_name, language, brains}` (tests `HA_URL` / `HA_TOKEN`, runs nothing) |
 | `GET /runs` | `BRIDGE_TOKEN`* | — | `{ok, runs: [...]}` recent local CLI brain runs (last 30, newest first) |
 | `GET /runs/<run_id>` | `BRIDGE_TOKEN`* | — | `{ok, run: {run_id, brain, type, status, session_id, resumed, result, error, spoken, speak_delivery, ...}}` (`status`: `queued`, `running`, `completed`, `failed`) |
 | `POST /log` | `BRIDGE_TOKEN`* | `{text, ts?, source?}` | mirrors app log lines to the bridge log |
@@ -140,6 +142,76 @@ A brain can run a coding CLI directly on the bridge machine instead of forwardin
 - When the run finishes and `speak_reply` is true, the bridge strips markdown/code blocks, shortens the answer to about 320 characters and broadcasts it as a `speak` event on `GET /events`, so the app reads it aloud.
 - The CLI runs with the permissions of the user running the bridge and can act inside `cwd` according to its permission mode; only configure folders you trust.
 
+### Home Assistant
+
+GlassHook talks to [Home Assistant](https://www.home-assistant.io) through **Assist**, Home Assistant's own voice-command engine. Nothing has to be installed in Home Assistant: the bridge sends what you said to `POST /api/conversation/process`, Home Assistant runs it and answers with a short sentence that the voice model says back to you ("Luz da sala ligada", "It's 21 degrees in the bedroom").
+
+Why Assist: it already knows your areas, device names and aliases, it works in every language Home Assistant supports (including pt-BR), and it can only touch the entities you chose to expose to voice assistants, so the glasses never get more access than your other voice assistants. If you set up an LLM conversation agent in Home Assistant (OpenAI, Anthropic, Google, Ollama, ...), you can point GlassHook at it for free-form requests.
+
+**Setup**
+
+1. In Home Assistant, open your profile → *Security* → *Long-lived access tokens* → *Create token*.
+2. In *Settings → Voice assistants → Expose*, check which entities Assist may control.
+3. In `bridge/.env`:
+
+   ```bash
+   HA_URL=http://homeassistant.local:8123
+   HA_TOKEN=<long-lived access token>
+   ```
+
+4. Add a brain to `bridge/brains.json`:
+
+   ```json
+   {
+     "id": "home",
+     "name": "Home",
+     "description": "Home Assistant: lights, climate, covers, media, locks, scenes and questions about the home.",
+     "type": "home_assistant",
+     "auto_route": true
+   }
+   ```
+
+5. Check the connection: `curl -s http://YOUR-BRIDGE-HOST:8799/home-assistant/check` → `{"ok": true, "version": "...", "brains": ["home"]}`.
+
+Then say "turn on the living room lights", "fecha a cortina do quarto" or "is the garage door open?".
+
+| Field | Default | Meaning |
+|---|---|---|
+| `agent_id` | Home Assistant's default agent | Conversation agent to use, e.g. `conversation.home_assistant` or an LLM agent such as `conversation.openai_conversation` |
+| `language` | Home Assistant's language | Language of the commands, e.g. `pt-BR`, `en` |
+| `auto_route` | `false` | Requests sent to the default brain that sound like home control (lights, AC, curtains, TV, lock, ...) go to Home Assistant first. If Assist does not recognise them, they continue to the default backend as before. |
+| `speak_reply` | `true` | For older app versions that ignore the reply: speak Home Assistant's answer through `GET /events`. Apps 1.4.0+ say the answer themselves. |
+| `url_env` / `token_env` | `HA_URL` / `HA_TOKEN` | Names of the `.env` variables to use, for a second Home Assistant instance |
+| `timeout_sec` | `12` | Request timeout |
+
+- `POST /grokbot` for a Home Assistant brain answers synchronously: `{ok, brain, brain_name, type: "home_assistant", handled, response_type, reply, continue_conversation, success: [names], failed: [names], error_code?}`. `handled` is false when Assist could not do it (`error_code`: `no_intent_match`, `no_valid_targets`, `failed_to_handle`, `unknown`); `reply` still holds Home Assistant's explanation.
+- Follow-up questions keep Home Assistant's `conversation_id` for 5 minutes per brain; "new session" / "nova sessão" starts over.
+- `HA_URL` and `HA_TOKEN` never leave the bridge. `GET /brains` only shows `type: "home_assistant"`.
+
+**Home Assistant → glasses.** Automations can talk to you through the glasses with the bridge's `/speak` endpoint. In `configuration.yaml`:
+
+```yaml
+rest_command:
+  glasshook_speak:
+    url: "http://YOUR-BRIDGE-HOST:8799/speak"
+    method: POST
+    headers:
+      Authorization: !secret glasshook_speak_auth   # "Bearer <SPEAK_BEARER_TOKEN>" in secrets.yaml
+    content_type: "application/json"
+    payload: '{"text": {{ message | tojson }}, "only_if_bluetooth": true}'
+```
+
+and in an automation:
+
+```yaml
+action:
+  - action: rest_command.glasshook_speak
+    data:
+      message: "The washing machine is done."
+```
+
+With `only_if_bluetooth: true` the message is dropped when you are not wearing the glasses.
+
 ### MCP tools
 
 | Tool | Description |
@@ -187,6 +259,7 @@ Configuration (`bridge/.env`):
 | `HOST` | Bind address (default `0.0.0.0`) |
 | `ASSISTANT_INSTRUCTIONS` / `ASSISTANT_INSTRUCTIONS_FILE` | Override the GPT-Live system prompt (e.g. language or persona) |
 | `BRAINS_CONFIG` | Path to the brains file for `GET /brains` (default `bridge/brains.json`) |
+| `HA_URL` / `HA_TOKEN` | Home Assistant URL and long-lived access token for `home_assistant` brains |
 
 Never commit `.env`. The bridge never logs secrets.
 
@@ -215,7 +288,7 @@ xcodebuild -project ios/GlassHook/GlassHook.xcodeproj -scheme GlassHook \
 ### How the tools work
 
 - **`inspect_view(question)`** (Grok Voice): Grok asks about the current view; the app sends the latest glasses JPEG plus the question to `POST /vision` and returns the answer to Grok.
-- **`grokbot_action(command, context?)`** (Grok Voice) and GPT-Live client delegation: the app calls `POST /grokbot`, and the bridge forwards `{command, context, vision_summary}` to `WEBHOOK_URL` with `WEBHOOK_SECRET` as bearer. The assistant confirms receipt, not completion.
+- **`grokbot_action(command, context?)`** (Grok Voice) and GPT-Live client delegation: the app calls `POST /grokbot`, and the bridge forwards `{command, context, vision_summary}` to `WEBHOOK_URL` with `WEBHOOK_SECRET` as bearer. The assistant confirms receipt, not completion. For a Home Assistant brain the bridge answers right away with Home Assistant's reply, and the assistant says that result.
 - **Proactive audio:** agents call `POST /speak` or the `glasses_speak` MCP tool; the bridge pushes a `speak` event over SSE (`GET /events`) and the app reads it aloud, optionally only when Bluetooth audio (glasses) is active.
 
 Audio uses the glasses microphone and speakers over Bluetooth HFP (`AVAudioSession` `.playAndRecord` + `.allowBluetoothHFP`).

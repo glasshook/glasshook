@@ -7,9 +7,11 @@
       "default": true
     },
     {
-      "id": "home-assistant",
-      "name": "Home Assistant",
-      "description": "Smart home automations, lights, climate and media devices."
+      "id": "home",
+      "name": "Home",
+      "description": "Home Assistant: lights, switches, climate, covers, media, locks, scenes and questions about the home's state.",
+      "type": "home_assistant",
+      "auto_route": true
     },
     {
       "id": "coding",

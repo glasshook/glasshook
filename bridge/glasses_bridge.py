@@ -150,6 +150,7 @@ class Config:
         self.bridge_token = get("BRIDGE_TOKEN")
         self.speak_bearer_token = get("SPEAK_BEARER_TOKEN")
         self.openai_api_key = get("OPENAI_API_KEY")
+        self.ha_token = get("HA_TOKEN") or get("HOME_ASSISTANT_TOKEN")
         try:
             self.port = int(get("BRIDGE_PORT") or get("PORT", "8799"))
         except ValueError:
@@ -213,6 +214,13 @@ def _clean_brain(item) -> dict | None:
         out["_allowed_tools"] = [t.strip() for t in tools if isinstance(t, str) and t.strip()] if isinstance(tools, list) else []
         out["_speak_reply"] = item.get("speak_reply") is not False
         out["_timeout_sec"] = _pos_int(item.get("timeout_sec"), 180, 5, 3600)
+    elif btype == HA_BRAIN_TYPE:
+        for key in ("agent_id", "language", "url_env", "token_env"):
+            val = item.get(key)
+            out["_" + key] = val.strip()[:120] if isinstance(val, str) and val.strip() else ""
+        out["_speak_reply"] = item.get("speak_reply") is not False
+        out["_auto_route"] = item.get("auto_route") is True
+        out["_timeout_sec"] = _pos_int(item.get("timeout_sec"), 12, 2, 120)
     return out
 
 
@@ -320,6 +328,7 @@ def _scrub(text: str) -> str:
         CONFIG.bridge_token,
         CONFIG.speak_bearer_token,
         CONFIG.openai_api_key,
+        CONFIG.ha_token,
     ):
         if secret and secret in text:
             text = text.replace(secret, "***")
@@ -820,11 +829,209 @@ def runs_payload(run_id: str | None = None) -> tuple[int, dict]:
         return 200, {"ok": True, "run": _run_public(run)}
 
 
+# --------------------------------------------------------------------------- Home Assistant brains
+# A brain with "type": "home_assistant" sends the spoken command to Home Assistant's Assist
+# conversation API (POST /api/conversation/process). Home Assistant matches it to an intent for
+# the entities the user exposed to Assist (or hands it to whatever conversation agent is chosen,
+# e.g. an LLM agent), runs it, and returns a short spoken answer. The URL and long-lived access
+# token live only in bridge/.env (HA_URL, HA_TOKEN); the app never sees them.
+HA_BRAIN_TYPE = "home_assistant"
+HA_CONVERSATION_TTL_SECONDS = 300  # Home Assistant forgets a conversation after ~5 minutes idle
+HA_REPLY_MAX_CHARS = 600
+HA_FALLBACK_CODES = ("no_intent_match", "no_valid_targets")
+_HA_CONVERSATIONS: dict[str, tuple[str, float]] = {}
+_HA_LOCK = threading.Lock()
+# Words that suggest a smart-home request (used only by brains with "auto_route": true).
+_HOME_HINT_RE = re.compile(
+    r"\b(?:luz|luzes|lampada|lâmpada|lampadas|lâmpadas|abajur|ilumina\w*|tomada|interruptor|ventilador|"
+    r"ar[- ]condicionado|aquecedor|termostato|temperatura|umidade|cortina|cortinas|persiana|persianas|"
+    r"portao|portão|fechadura|tranca|alarme|aspirador|robo aspirador|robô aspirador|cena|tv|televis\w*|"
+    r"projetor|som|caixa de som|lights?|lamps?|switch(?:es)?|plugs?|fans?|thermostat|heater|air conditioning|"
+    r"a/?c|blinds?|curtains?|shades?|garage|door lock|lock|unlock|alarm|vacuum|scene|television|projector|"
+    r"speaker|humidity)\b",
+    re.I,
+)
+
+
+def _ha_setting(name: str) -> str:
+    """Read an HA setting fresh from .env / environment, so edits apply without a restart."""
+    return (_parse_env_file(ENV_FILE).get(name, "") or os.environ.get(name, "")).strip()
+
+
+def _ha_target(brain: dict | None = None) -> tuple[str, str]:
+    url_env = (brain or {}).get("_url_env") or "HA_URL"
+    token_env = (brain or {}).get("_token_env") or "HA_TOKEN"
+    url = _ha_setting(url_env) or (_ha_setting("HOME_ASSISTANT_URL") if url_env == "HA_URL" else "")
+    token = _ha_setting(token_env) or (_ha_setting("HOME_ASSISTANT_TOKEN") if token_env == "HA_TOKEN" else "")
+    url = url.rstrip("/")
+    if url.endswith("/api"):
+        url = url[:-4]
+    if url and not url.lower().startswith(("http://", "https://")):
+        url = ""
+    return url, token
+
+
+def home_assistant_configured() -> bool:
+    url, token = _ha_target()
+    return bool(url and token)
+
+
+def _get_json(url: str, bearer: str, timeout: float) -> tuple[int, dict | str]:
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", USER_AGENT)
+    if bearer:
+        req.add_header("Authorization", f"Bearer {bearer}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status, body = resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        status = e.code
+        try:
+            body = e.read()
+        except Exception:
+            body = b""
+    except urllib.error.URLError as e:
+        raise UpstreamError(f"upstream unreachable: {type(e.reason).__name__}") from None
+    except TimeoutError:
+        raise UpstreamError("upstream timeout", 504) from None
+    text = body.decode("utf-8", errors="replace")
+    try:
+        return status, json.loads(text) if text else {}
+    except json.JSONDecodeError:
+        return status, text
+
+
+def _ha_conversation(brain_id: str) -> str:
+    with _HA_LOCK:
+        cid, at = _HA_CONVERSATIONS.get(brain_id, ("", 0.0))
+    return cid if cid and time.time() - at < HA_CONVERSATION_TTL_SECONDS else ""
+
+
+def _ha_set_conversation(brain_id: str, cid: str) -> None:
+    with _HA_LOCK:
+        if cid:
+            _HA_CONVERSATIONS[brain_id] = (cid, time.time())
+        else:
+            _HA_CONVERSATIONS.pop(brain_id, None)
+
+
+def _ha_target_names(items) -> list[str]:
+    names = []
+    for t in items if isinstance(items, list) else []:
+        if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"].strip():
+            names.append(t["name"].strip()[:80])
+    return names[:20]
+
+
+def home_assistant_command(brain: dict, command: str) -> tuple[int, dict]:
+    """Send one spoken command to Home Assistant Assist and return its answer (synchronous)."""
+    base = {"brain": brain["id"], "brain_name": brain["name"], "type": HA_BRAIN_TYPE}
+    url, token = _ha_target(brain)
+    if not url or not token:
+        return 503, {**base, "ok": False, "error": "Home Assistant not configured (set HA_URL and HA_TOKEN in bridge/.env)"}
+    fresh = bool(_NEW_SESSION_RE.search(command))
+    payload: dict = {"text": command[:1000]}
+    if brain.get("_language"):
+        payload["language"] = brain["_language"]
+    if brain.get("_agent_id"):
+        payload["agent_id"] = brain["_agent_id"]
+    cid = "" if fresh else _ha_conversation(brain["id"])
+    if cid:
+        payload["conversation_id"] = cid
+    started = time.time()
+    status, resp = _post_json(f"{url}/api/conversation/process", payload, token, timeout=brain.get("_timeout_sec", 12))
+    elapsed_ms = int((time.time() - started) * 1000)
+    if status in (401, 403):
+        return 502, {**base, "ok": False, "status_code": status,
+                     "error": "Home Assistant rejected the access token (check HA_TOKEN)"}
+    if not (200 <= status < 300) or not isinstance(resp, dict):
+        return 502, {**base, "ok": False, "status_code": status, "error": _short_upstream_error(status, resp)}
+    r = resp.get("response") if isinstance(resp.get("response"), dict) else {}
+    speech = r.get("speech") if isinstance(r.get("speech"), dict) else {}
+    plain = speech.get("plain") if isinstance(speech.get("plain"), dict) else {}
+    reply = plain.get("speech") if isinstance(plain.get("speech"), str) else ""
+    if not reply and isinstance(speech.get("ssml"), dict):
+        reply = re.sub(r"<[^>]+>", " ", str(speech["ssml"].get("speech") or ""))
+    reply = " ".join(reply.split())[:HA_REPLY_MAX_CHARS]
+    rtype = r.get("response_type") if isinstance(r.get("response_type"), str) else ""
+    data = r.get("data") if isinstance(r.get("data"), dict) else {}
+    new_cid = resp.get("conversation_id") if isinstance(resp.get("conversation_id"), str) else ""
+    _ha_set_conversation(brain["id"], new_cid[:200])
+    out = {
+        **base,
+        "ok": True,
+        "status_code": status,
+        "handled": rtype != "error",
+        "response_type": rtype or None,
+        "reply": reply,
+        "continue_conversation": resp.get("continue_conversation") is True,
+        "success": _ha_target_names(data.get("success")),
+        "failed": _ha_target_names(data.get("failed")),
+        "elapsed_ms": elapsed_ms,
+    }
+    if rtype == "error":
+        out["error_code"] = str(data.get("code") or "unknown")[:40]
+    _log_line(f"[home-assistant] brain={brain['id']} type={rtype or '?'} in {elapsed_ms}ms: {_preview(reply)}")
+    return 200, out
+
+
+def _ha_deliver(result: dict, brain: dict, reply_inline: bool) -> dict:
+    """Older apps ignore the /grokbot body, so they hear Home Assistant's answer through /events."""
+    if not reply_inline and brain.get("_speak_reply") and result.get("reply"):
+        try:
+            result["speak_delivery"] = speak(result["reply"], only_if_bluetooth=False)
+        except Exception as e:  # noqa: BLE001
+            result["speak_delivery"] = {"delivered": False, "reason": f"error: {type(e).__name__}"}
+    return result
+
+
+def handle_home_assistant_check() -> tuple[int, dict]:
+    """GET /home-assistant/check: confirms HA_URL and HA_TOKEN work, without running any command."""
+    url, token = _ha_target()
+    if not url or not token:
+        return 200, {"ok": False, "configured": False, "error": "set HA_URL and HA_TOKEN in bridge/.env"}
+    status, body = _get_json(f"{url}/api/config", token, timeout=8)
+    if status in (401, 403):
+        return 200, {"ok": False, "configured": True, "error": "Home Assistant rejected the access token"}
+    if not (200 <= status < 300) or not isinstance(body, dict):
+        return 200, {"ok": False, "configured": True, "error": _short_upstream_error(status, body)}
+    brains = [b["id"] for b in load_brains() if b.get("_type") == HA_BRAIN_TYPE]
+    return 200, {"ok": True, "configured": True, "version": str(body.get("version") or "")[:40],
+                 "location_name": str(body.get("location_name") or "")[:80],
+                 "language": str(body.get("language") or "")[:20], "brains": brains}
+
+
+def _auto_route_brain(brains: list[dict], command: str) -> dict | None:
+    if not _HOME_HINT_RE.search(command):
+        return None
+    return next((b for b in brains if b.get("_type") == HA_BRAIN_TYPE and b.get("_auto_route")), None)
+
+
+def _try_auto_route(command: str, reply_inline: bool) -> tuple[int | None, dict]:
+    """Default-brain requests that sound like home control try an "auto_route" HA brain first.
+    Falls through (returns None) when Home Assistant did not recognise the request, so the
+    default webhook still gets anything Assist cannot handle."""
+    brain = _auto_route_brain(load_brains(), command)
+    if brain is None:
+        return None, {}
+    try:
+        status, result = home_assistant_command(brain, command)
+    except UpstreamError as e:
+        _log_line(f"[home-assistant] auto-route skipped: {e}")
+        return None, {}
+    if status != 200 or result.get("error_code") in HA_FALLBACK_CODES:
+        return None, {}
+    result["auto_routed"] = True
+    return 200, _ha_deliver(result, brain, reply_inline)
+
+
 def handle_grokbot(body: dict) -> tuple[int, dict]:
     command = body.get("command")
     if not isinstance(command, str) or not command.strip():
         return 400, {"ok": False, "error": "command is required"}
-    memory_result = handle_memory_delegation(command.strip(), body.get("brain"))
+    memory_result = handle_memory_delegation(command.strip(), body.get("brain"),
+                                             _coerce_bool(body.get("reply_inline"), False))
     if memory_result is not None:
         return memory_result
     payload = {
@@ -837,6 +1044,11 @@ def handle_grokbot(body: dict) -> tuple[int, dict]:
     target_secret = CONFIG.webhook_secret
     brain_id = body.get("brain")
     routed_brain = None
+    reply_inline = _coerce_bool(body.get("reply_inline"), False)
+    if not (isinstance(brain_id, str) and brain_id.strip()):
+        ha_status, ha_result = _try_auto_route(command.strip(), reply_inline)
+        if ha_status is not None:
+            return ha_status, ha_result
     if isinstance(brain_id, str) and brain_id.strip():
         brain_id = brain_id.strip()[:64]
         brains = load_brains()
@@ -848,6 +1060,13 @@ def handle_grokbot(body: dict) -> tuple[int, dict]:
             return 200, queue_cli_run(
                 match, command.strip(), str(body.get("context") or ""), str(body.get("vision_summary") or "")
             )
+        if match is not None and match.get("_type") == HA_BRAIN_TYPE:
+            status, result = home_assistant_command(match, command.strip())
+            return status, _ha_deliver(result, match, reply_inline)
+        if match is None or match.get("default"):
+            ha_status, ha_result = _try_auto_route(command.strip(), reply_inline)
+            if ha_status is not None:
+                return ha_status, ha_result
         if match is not None and match.get("_webhook_url"):
             target_url = match["_webhook_url"]
             env_name = match.get("_webhook_secret_env")
@@ -1327,7 +1546,7 @@ def _speak_memory_reply(reply: str) -> None:
         _log_line(f"[memory] speak failed: {type(e).__name__}")
 
 
-def handle_memory_delegation(command: str, brain) -> tuple[int, dict] | None:
+def handle_memory_delegation(command: str, brain, reply_inline: bool = False) -> tuple[int, dict] | None:
     """Fast path for POST /grokbot: memory commands are handled locally, never forwarded."""
     if not _memory_enabled():
         return None
@@ -1337,9 +1556,11 @@ def handle_memory_delegation(command: str, brain) -> tuple[int, dict] | None:
     action, arg = parsed
     result = apply_memory_command(action, arg)
     _mark_memory_handled(parsed[0] + " " + command)
-    # Build 5 ignores the /grokbot response body, so deliver the confirmation through the
-    # existing speak channel (presented in the active GPT-Live / Grok Voice voice).
-    _speak_memory_reply(result["reply"])
+    # Apps before 1.4.0 ignore the /grokbot response body, so deliver the confirmation through the
+    # existing speak channel (presented in the active GPT-Live / Grok Voice voice). Apps that send
+    # reply_inline present the reply from the response themselves.
+    if not reply_inline:
+        _speak_memory_reply(result["reply"])
     out = {"ok": True, "status_code": 200, "memory": True, "handled": "memory"}
     out.update({k: v for k, v in result.items() if k != "ok"})
     return 200, out
@@ -1962,6 +2183,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "has_xai_key": bool(CONFIG.xai_api_key),
                     "has_webhook_secret": bool(CONFIG.webhook_secret),
                     "has_openai_key": bool(CONFIG.openai_api_key),
+                    "has_home_assistant": home_assistant_configured(),
                     "port": CONFIG.port,
                 },
             )
@@ -1977,6 +2199,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(401, {"ok": False, "error": "unauthorized"})
                 return
             self._send_json(200, brains_payload())
+            return
+        if path == "/home-assistant/check":
+            if not self._authorized():
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            try:
+                self._send_json(*handle_home_assistant_check())
+            except UpstreamError as e:
+                self._send_json(200, {"ok": False, "configured": True, "error": str(e)})
             return
         if path == "/runs" or path.startswith("/runs/"):
             if not self._authorized():
