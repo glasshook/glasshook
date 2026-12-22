@@ -220,6 +220,7 @@ def _clean_brain(item) -> dict | None:
             out["_" + key] = val.strip()[:120] if isinstance(val, str) and val.strip() else ""
         out["_speak_reply"] = item.get("speak_reply") is not False
         out["_auto_route"] = item.get("auto_route") is True
+        out["_tools_fallback"] = item.get("tools_fallback") is not False
         out["_timeout_sec"] = _pos_int(item.get("timeout_sec"), 12, 2, 120)
     return out
 
@@ -976,6 +977,204 @@ def home_assistant_command(brain: dict, command: str) -> tuple[int, dict]:
     return 200, out
 
 
+# ---- Tool fallback: an LLM with Home Assistant's MCP Server tools ------------------------------
+# Assist's built-in sentences are fast but only match fixed phrasings ("a TV está ligada?" fails for
+# a media player). When Assist answers no_intent_match / no_valid_targets, a small LLM on the bridge
+# gets the tools of Home Assistant's "Model Context Protocol Server" integration (Device control set,
+# POST {HA_URL}/api/mcp/assist), which only reach entities exposed to voice assistants, and answers.
+HA_MCP_DEFAULT_PATH = "/api/mcp/assist"
+HA_TOOLS_MAX_ROUNDS = 4
+HA_TOOLS_CACHE_SECONDS = 600
+HA_TOOL_RESULT_MAX_CHARS = 6000
+_HA_TOOLS_CACHE: dict[str, tuple[float, list[dict]]] = {}
+HA_TOOLS_DEFAULT_MODELS = {"openai": "gpt-5.4-nano", "xai": "grok-4.20-non-reasoning"}
+HA_TOOLS_SYSTEM = (
+    "You control a smart home through Home Assistant tools. Use the tools to read states or act; never "
+    "guess a state. Only change a device when the user clearly asks for a change; a question (e.g. "
+    "\"is the TV on?\") is answered by reading the state. Reply in {language} with one short, plain "
+    "sentence that can be spoken aloud, no markdown. If a device is not found or the tools fail, say so briefly."
+)
+
+
+class HAToolsUnavailable(Exception):
+    pass
+
+
+def _ha_tools_llm() -> tuple[str, str, str, str]:
+    """(provider, url, key, model) for the tool-calling LLM; OpenAI-compatible chat completions."""
+    provider = _ha_setting("HA_TOOLS_LLM").lower()
+    if provider not in ("openai", "xai"):
+        provider = "openai" if CONFIG.openai_api_key else ("xai" if CONFIG.xai_api_key else "")
+    if provider == "openai" and CONFIG.openai_api_key:
+        url, key = "https://api.openai.com/v1/chat/completions", CONFIG.openai_api_key
+    elif provider == "xai" and CONFIG.xai_api_key:
+        url, key = f"{XAI_BASE}/chat/completions", CONFIG.xai_api_key
+    else:
+        raise HAToolsUnavailable("no OPENAI_API_KEY / XAI_API_KEY for the tool fallback")
+    model = _ha_setting("HA_TOOLS_MODEL") or HA_TOOLS_DEFAULT_MODELS[provider]
+    return provider, url, key, model
+
+
+def _ha_mcp_rpc(url: str, token: str, method: str, params: dict | None, session_id: str,
+                timeout: float, notify: bool = False) -> tuple[dict, str]:
+    """One MCP Streamable HTTP request. Returns (result, session_id). Handles JSON and SSE replies."""
+    msg: dict = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        msg["params"] = params
+    if not notify:
+        msg["id"] = uuid.uuid4().hex[:8]
+    req = urllib.request.Request(url, data=json.dumps(msg).encode("utf-8"), method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json, text/event-stream")
+    req.add_header("User-Agent", USER_AGENT)
+    req.add_header("Authorization", f"Bearer {token}")
+    if session_id:
+        req.add_header("Mcp-Session-Id", session_id)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            sid = resp.headers.get("Mcp-Session-Id") or session_id
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        raise HAToolsUnavailable(f"Home Assistant MCP HTTP {e.code}" + (
+            " (turn on the Model Context Protocol Server integration)" if e.code == 404 else "")) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise HAToolsUnavailable(f"Home Assistant MCP unreachable: {type(e).__name__}") from None
+    if notify:
+        return {}, sid
+    body = None
+    if "text/event-stream" in ctype:
+        for line in raw.splitlines():
+            if line.startswith("data:"):
+                try:
+                    cand = json.loads(line[5:].strip())
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(cand, dict) and cand.get("id") == msg["id"]:
+                    body = cand
+    else:
+        try:
+            body = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            body = None
+    if not isinstance(body, dict):
+        raise HAToolsUnavailable("Home Assistant MCP returned no JSON-RPC reply")
+    if "error" in body:
+        err = body["error"] if isinstance(body["error"], dict) else {}
+        raise HAToolsUnavailable(f"Home Assistant MCP error: {str(err.get('message') or 'unknown')[:120]}")
+    return body.get("result") if isinstance(body.get("result"), dict) else {}, sid
+
+
+def _ha_mcp_open(brain: dict) -> tuple[str, str, str, float]:
+    url, token = _ha_target(brain)
+    if not url or not token:
+        raise HAToolsUnavailable("Home Assistant not configured")
+    path = _ha_setting("HA_MCP_PATH") or HA_MCP_DEFAULT_PATH
+    mcp_url = url + (path if path.startswith("/") else "/" + path)
+    timeout = float(brain.get("_timeout_sec", 12))
+    result, sid = _ha_mcp_rpc(mcp_url, token, "initialize", {
+        "protocolVersion": MCP_DEFAULT_PROTOCOL, "capabilities": {},
+        "clientInfo": {"name": "glasshook-bridge", "version": BRIDGE_VERSION}}, "", timeout)
+    try:
+        _ha_mcp_rpc(mcp_url, token, "notifications/initialized", None, sid, timeout, notify=True)
+    except HAToolsUnavailable:
+        pass  # some servers answer 202/empty; not fatal
+    return mcp_url, token, sid, timeout
+
+
+def _ha_mcp_tools(mcp_url: str, token: str, sid: str, timeout: float) -> list[dict]:
+    cached = _HA_TOOLS_CACHE.get(mcp_url)
+    if cached and time.time() - cached[0] < HA_TOOLS_CACHE_SECONDS:
+        return cached[1]
+    result, _ = _ha_mcp_rpc(mcp_url, token, "tools/list", {}, sid, timeout)
+    tools = []
+    for t in result.get("tools") or []:
+        if isinstance(t, dict) and isinstance(t.get("name"), str):
+            schema = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object", "properties": {}}
+            tools.append({"type": "function", "function": {
+                "name": t["name"][:64], "description": str(t.get("description") or "")[:1000], "parameters": schema}})
+    if not tools:
+        raise HAToolsUnavailable("Home Assistant MCP offered no tools")
+    _HA_TOOLS_CACHE[mcp_url] = (time.time(), tools)
+    return tools
+
+
+def _ha_mcp_call_tool(mcp_url: str, token: str, sid: str, timeout: float, name: str, args: dict) -> str:
+    result, _ = _ha_mcp_rpc(mcp_url, token, "tools/call", {"name": name, "arguments": args}, sid, timeout)
+    parts = [c.get("text", "") for c in result.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
+    text = "\n".join(p for p in parts if p) or json.dumps(result, ensure_ascii=False)
+    if result.get("isError"):
+        text = "ERROR: " + text
+    return text[:HA_TOOL_RESULT_MAX_CHARS]
+
+
+def _llm_chat(url: str, key: str, model: str, messages: list, tools: list, timeout: float) -> dict:
+    status, body = _post_json(url, {"model": model, "messages": messages, "tools": tools}, key, timeout=timeout)
+    if not (200 <= status < 300) or not isinstance(body, dict):
+        raise HAToolsUnavailable(_short_upstream_error(status, body))
+    choices = body.get("choices") or []
+    msg = choices[0].get("message") if choices and isinstance(choices[0], dict) else None
+    if not isinstance(msg, dict):
+        raise HAToolsUnavailable("LLM returned no message")
+    return msg
+
+
+def home_assistant_tools_answer(brain: dict, command: str) -> dict:
+    """Answer a home request with an LLM that calls Home Assistant's MCP tools. Raises HAToolsUnavailable."""
+    provider, llm_url, key, model = _ha_tools_llm()
+    started = time.time()
+    mcp_url, token, sid, timeout = _ha_mcp_open(brain)
+    tools = _ha_mcp_tools(mcp_url, token, sid, timeout)
+    language = brain.get("_language") or "the user's language"
+    messages: list = [{"role": "system", "content": HA_TOOLS_SYSTEM.format(language=language)},
+                      {"role": "user", "content": command[:1000]}]
+    used: list[str] = []
+    for _ in range(HA_TOOLS_MAX_ROUNDS):
+        msg = _llm_chat(llm_url, key, model, messages, tools, timeout=max(timeout, 20))
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            reply = " ".join(str(msg.get("content") or "").split())[:HA_REPLY_MAX_CHARS]
+            if not reply:
+                raise HAToolsUnavailable("LLM returned an empty answer")
+            return {"reply": reply, "tools_used": used, "model": f"{provider}:{model}",
+                    "elapsed_ms": int((time.time() - started) * 1000)}
+        messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+        for call in calls[:8]:
+            fn = call.get("function") if isinstance(call, dict) else {}
+            name = str((fn or {}).get("name") or "")
+            try:
+                args = json.loads((fn or {}).get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            try:
+                output = _ha_mcp_call_tool(mcp_url, token, sid, timeout, name, args if isinstance(args, dict) else {})
+            except HAToolsUnavailable as e:
+                output = f"ERROR: {e}"
+            used.append(name)
+            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": output})
+    raise HAToolsUnavailable("tool loop did not finish")
+
+
+def _ha_with_tools_fallback(brain: dict, command: str, status: int, result: dict) -> tuple[int, dict]:
+    """After Assist: if it did not recognise the request, let the tool-calling LLM try."""
+    if status != 200 or result.get("error_code") not in HA_FALLBACK_CODES or not brain.get("_tools_fallback"):
+        return status, result
+    try:
+        tool_result = home_assistant_tools_answer(brain, command)
+    except HAToolsUnavailable as e:
+        _log_line(f"[home-assistant] tool fallback skipped: {e}")
+        result["tools_fallback"] = {"used": False, "reason": str(e)[:200]}
+        return status, result
+    _log_line(f"[home-assistant] tool fallback brain={brain['id']} tools={tool_result['tools_used']} "
+              f"in {tool_result['elapsed_ms']}ms: {_preview(tool_result['reply'])}")
+    out = {k: v for k, v in result.items() if k not in ("error_code",)}
+    out.update({"handled": True, "response_type": "tools", "reply": tool_result["reply"],
+                "continue_conversation": False, "assist_error_code": result.get("error_code"),
+                "tools_fallback": {"used": True, "tools": tool_result["tools_used"], "model": tool_result["model"],
+                                   "elapsed_ms": tool_result["elapsed_ms"]}})
+    return 200, out
+
+
 def _ha_deliver(result: dict, brain: dict, reply_inline: bool) -> dict:
     """Older apps ignore the /grokbot body, so they hear Home Assistant's answer through /events."""
     if not reply_inline and brain.get("_speak_reply") and result.get("reply"):
@@ -1020,6 +1219,7 @@ def _try_auto_route(command: str, reply_inline: bool) -> tuple[int | None, dict]
     except UpstreamError as e:
         _log_line(f"[home-assistant] auto-route skipped: {e}")
         return None, {}
+    # No tool fallback here: a guess by keyword that Assist did not recognise goes to the default backend.
     if status != 200 or result.get("error_code") in HA_FALLBACK_CODES:
         return None, {}
     result["auto_routed"] = True
@@ -1062,6 +1262,7 @@ def handle_grokbot(body: dict) -> tuple[int, dict]:
             )
         if match is not None and match.get("_type") == HA_BRAIN_TYPE:
             status, result = home_assistant_command(match, command.strip())
+            status, result = _ha_with_tools_fallback(match, command.strip(), status, result)
             return status, _ha_deliver(result, match, reply_inline)
         if match is None or match.get("default"):
             ha_status, ha_result = _try_auto_route(command.strip(), reply_inline)

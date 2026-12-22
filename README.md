@@ -172,6 +172,9 @@ Why Assist: it already knows your areas, device names and aliases, it works in e
    ```
 
 5. Check the connection: `curl -s http://YOUR-BRIDGE-HOST:8799/home-assistant/check` → `{"ok": true, "version": "...", "brains": ["home"]}`.
+6. Optional, recommended: in *Settings → Devices & services → Add integration*, add **Model Context Protocol Server**. It enables the tool fallback below.
+
+**Tool fallback.** Assist's built-in sentences are fast (~0.3 s) but match fixed phrasings: "is the TV on?" may not match a media player. When Assist answers `no_intent_match` or `no_valid_targets`, the bridge hands the request to a small LLM (OpenAI or xAI, using the key already in `.env`) that calls the tools of Home Assistant's MCP Server, Device control set (`/api/mcp/assist`). Those tools only reach entities exposed to Assist. The LLM reads state for questions and acts only when asked to, then answers in one short sentence. It adds about a second. Set `"tools_fallback": false` on the brain to turn it off.
 
 Then say "turn on the living room lights", "fecha a cortina do quarto" or "is the garage door open?".
 
@@ -183,8 +186,10 @@ Then say "turn on the living room lights", "fecha a cortina do quarto" or "is th
 | `speak_reply` | `true` | For older app versions that ignore the reply: speak Home Assistant's answer through `GET /events`. Apps 1.4.0+ say the answer themselves. |
 | `url_env` / `token_env` | `HA_URL` / `HA_TOKEN` | Names of the `.env` variables to use, for a second Home Assistant instance |
 | `timeout_sec` | `12` | Request timeout |
+| `tools_fallback` | `true` | When Assist does not recognise the request, let an LLM answer with Home Assistant's MCP tools (needs the MCP Server integration and `OPENAI_API_KEY` or `XAI_API_KEY`). Not used by `auto_route`. |
 
 - `POST /grokbot` for a Home Assistant brain answers synchronously: `{ok, brain, brain_name, type: "home_assistant", handled, response_type, reply, continue_conversation, success: [names], failed: [names], error_code?}`. `handled` is false when Assist could not do it (`error_code`: `no_intent_match`, `no_valid_targets`, `failed_to_handle`, `unknown`); `reply` still holds Home Assistant's explanation.
+- When the tool fallback answers, the reply has `response_type: "tools"`, `assist_error_code` and `tools_fallback: {used, tools, model, elapsed_ms}`.
 - Follow-up questions keep Home Assistant's `conversation_id` for 5 minutes per brain; "new session" / "nova sessão" starts over.
 - `HA_URL` and `HA_TOKEN` never leave the bridge. `GET /brains` only shows `type: "home_assistant"`.
 
@@ -260,6 +265,8 @@ Configuration (`bridge/.env`):
 | `ASSISTANT_INSTRUCTIONS` / `ASSISTANT_INSTRUCTIONS_FILE` | Override the GPT-Live system prompt (e.g. language or persona) |
 | `BRAINS_CONFIG` | Path to the brains file for `GET /brains` (default `bridge/brains.json`) |
 | `HA_URL` / `HA_TOKEN` | Home Assistant URL and long-lived access token for `home_assistant` brains |
+| `HA_TOOLS_LLM` / `HA_TOOLS_MODEL` | LLM for the Home Assistant tool fallback: `openai` or `xai` (default: whichever key is set, OpenAI first) and its model |
+| `HA_MCP_PATH` | Home Assistant MCP path for the tool fallback (default `/api/mcp/assist`, exposed entities only) |
 
 Never commit `.env`. The bridge never logs secrets.
 

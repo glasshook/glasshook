@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Home Assistant tool fallback: when Assist answers `no_intent_match` or `no_valid_targets`, a small LLM (OpenAI or xAI chat completions with tools) answers using Home Assistant's Model Context Protocol Server, Device control set (`/api/mcp/assist`), which only reaches exposed entities. Questions read state; changes happen only when asked. On by default per brain (`tools_fallback`), skipped without an LLM key or the MCP Server integration, and not used by `auto_route`. Settings: `HA_TOOLS_LLM`, `HA_TOOLS_MODEL`, `HA_MCP_PATH`.
+
 ## [1.4.0] - 2026-12-22
 
 ### Added

@@ -348,6 +348,28 @@ try:
             ha_calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
             if self.headers.get("Authorization") != "Bearer dummy-ha-token":
                 return self._reply(401, {"message": "unauthorized"})
+            if self.path == "/api/mcp/assist":
+                method = body.get("method")
+                if "id" not in body:
+                    self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers(); return
+                if method == "initialize":
+                    result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-ha"}}
+                elif method == "tools/list":
+                    result = {"tools": [{"name": "GetLiveContext", "description": "States of exposed entities",
+                                         "inputSchema": {"type": "object", "properties": {}}}]}
+                elif method == "tools/call":
+                    result = {"content": [{"type": "text", "text": "TV 75 (media_player): off"}], "isError": False}
+                else:
+                    result = {}
+                # answer as SSE to exercise the event-stream parser
+                raw = ("event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}) + "\n\n").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Mcp-Session-Id", "sess-1")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             text = body.get("text", "")
             if "liga" in text or "turn on" in text:
                 return self._reply(200, {"conversation_id": "conv-1", "continue_conversation": False, "response": {
@@ -428,6 +450,37 @@ try:
         check("POST /grokbot brain=home, HA error -> ok with handled=false + error_code",
               s == 200 and j.get("handled") is False and j.get("error_code") == "no_intent_match"
               and j.get("reply") == "Desculpe, não entendi", j)
+        # Tool fallback: Assist misses, an LLM (stubbed, no outbound call) reads state via HA's MCP tools.
+        llm_calls: list = []
+
+        def fake_llm(url, key, model, messages, tools, timeout):
+            llm_calls.append({"model": model, "tools": [t["function"]["name"] for t in tools], "n": len(messages)})
+            if not any(m.get("role") == "tool" for m in messages):
+                return {"content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                       "function": {"name": "GetLiveContext", "arguments": "{}"}}]}
+            tool_text = [m["content"] for m in messages if m.get("role") == "tool"][-1]
+            return {"content": "Não, a TV 75 está desligada." if "off" in tool_text else "?"}
+
+        real_llm = gb._llm_chat
+        gb._llm_chat = fake_llm
+        gb.CONFIG.openai_api_key = "dummy-openai"
+        try:
+            s, j = call("POST", "/grokbot", {"command": "a TV 75 está on?", "brain": "home", "reply_inline": True})
+            mcp_methods = [c["body"].get("method") for c in ha_calls if c["path"] == "/api/mcp/assist"]
+            check("Assist miss -> tool fallback reads state via HA MCP, answers in pt-BR",
+                  s == 200 and j.get("handled") is True and j.get("reply") == "Não, a TV 75 está desligada."
+                  and j.get("response_type") == "tools" and j.get("assist_error_code") == "no_intent_match"
+                  and j.get("tools_fallback", {}).get("tools") == ["GetLiveContext"]
+                  and "tools/call" in mcp_methods and "initialize" in mcp_methods
+                  and llm_calls and llm_calls[0]["tools"] == ["GetLiveContext"],
+                  {"status": s, "json": j, "mcp": mcp_methods})
+            with open(ha_brains, "w", encoding="utf-8") as f:
+                json.dump({"brains": [{"id": "home", "name": "Casa", "type": "home_assistant", "tools_fallback": False}]}, f)
+            s, j = call("POST", "/grokbot", {"command": "a TV 75 está on?", "brain": "home", "reply_inline": True})
+            check("tools_fallback: false keeps Assist's answer", j.get("handled") is False and "tools_fallback" not in j, j)
+        finally:
+            gb._llm_chat = real_llm
+            gb.CONFIG.openai_api_key = ""
         gb._ha_setting = lambda name: {"HA_URL": f"http://127.0.0.1:{ha_server.server_address[1]}",
                                        "HA_TOKEN": "wrong"}.get(name, "")
         s, j = call("POST", "/grokbot", {"command": "liga a luz", "brain": "home"})
