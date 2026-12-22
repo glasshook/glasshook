@@ -81,7 +81,9 @@ final class GrokRealtimeClient: ObservableObject {
     never make up what is in the image. \
     When the user asks to perform an action, routine, automation, message, reminder or task \
     handled by the backend agent, call grokbot_action with a clear command and the relevant context \
-    (include what was seen, if helpful). Then briefly confirm it was received and is in progress. \
+    (include what was seen, if helpful). If the tool result has a reply (e.g. from Home Assistant), \
+    the action already ran: tell the user that reply briefly and do not say it is in progress. \
+    Otherwise briefly confirm it was received and is in progress. \
     If a tool fails, explain the problem in one sentence.
     """
 
@@ -327,7 +329,7 @@ final class GrokRealtimeClient: ObservableObject {
                     [
                         "type": "function",
                         "name": "grokbot_action",
-                        "description": "Dispara uma rotina/ação no agente de backend via webhook (mensagens, tarefas, automações, lembretes). Retorna apenas a confirmação de recebimento.",
+                        "description": "Dispara uma rotina/ação no agente de backend (mensagens, tarefas, automações, lembretes, casa inteligente). Agentes comuns retornam só a confirmação de recebimento; o Home Assistant executa na hora e retorna reply com o resultado.",
                         "parameters": [
                             "type": "object",
                             "properties": [
@@ -508,6 +510,19 @@ final class GrokRealtimeClient: ObservableObject {
             if let brain { log.add("🧠 Brain: \(brain)") }
             let result = try await bridge.grokbot(command: command, context: context, visionSummary: lastVisionSummary, brain: brain)
             log.add("🤖➡️ Agente respondeu HTTP \(result.status_code ?? 0)")
+            if let reply = result.spokenReply {
+                // Synchronous reply (Home Assistant, memory): the action already ran; hand the model the real result.
+                let handled = result.handled ?? true
+                let source = result.isHomeAssistant ? "Home Assistant" : "The backend"
+                log.add("\(result.isHomeAssistant ? "🏠" : "🤖") \(handled ? "" : "(não executou) ")\(reply)")
+                var message = handled
+                    ? "Done. Tell the user this result briefly, in their language: " + reply
+                    : "Not done. Tell the user, in their language, what " + source + " said: " + reply
+                if result.continue_conversation == true {
+                    message += " " + source + " asked a follow-up: ask the user, then send their answer with grokbot_action to the same brain."
+                }
+                return Self.json(["ok": result.ok, "handled": handled, "reply": reply, "message": message])
+            }
             return Self.json([
                 "ok": result.ok,
                 "status_code": result.status_code ?? 0,

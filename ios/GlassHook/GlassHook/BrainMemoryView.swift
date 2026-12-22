@@ -230,9 +230,17 @@ private struct BrainRow: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(brain.name)
-                        .font(GlassHookTheme.Typography.sans(14, weight: .medium))
-                        .foregroundStyle(p.ink)
+                    HStack(spacing: 5) {
+                        Text(brain.name)
+                            .font(GlassHookTheme.Typography.sans(14, weight: .medium))
+                            .foregroundStyle(p.ink)
+                        if brain.isHomeAssistant {
+                            Image(systemName: "house.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.muted)
+                                .accessibilityLabel("Home Assistant")
+                        }
+                    }
                     if !brain.description.isEmpty {
                         Text(brain.description)
                             .font(GlassHookTheme.Typography.sans(11))

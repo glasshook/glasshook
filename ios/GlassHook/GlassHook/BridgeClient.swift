@@ -119,6 +119,38 @@ struct BridgeClient: Sendable {
         let ok: Bool
         let status_code: Int?
         let error: String?
+        /// Brain type that handled the request (`webhook`, `claude_code`, `codex`, `home_assistant`).
+        let type: String?
+        /// Synchronous answer (Home Assistant brains): what Home Assistant said, ready to be spoken.
+        let reply: String?
+        /// False when the brain answered but could not do it (e.g. Home Assistant did not understand).
+        let handled: Bool?
+        /// True when the brain asked a follow-up question and expects the user's answer.
+        let continue_conversation: Bool?
+
+        var isHomeAssistant: Bool { type == Brain.homeAssistantType }
+
+        private enum CodingKeys: String, CodingKey {
+            case ok, status_code, error, type, reply, handled, continue_conversation
+        }
+
+        // Lenient: fields that a bridge version sends with another JSON type (e.g. the memory fast
+        // path sends "handled": "memory") must not make the whole reply undecodable.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+            status_code = try? c.decodeIfPresent(Int.self, forKey: .status_code)
+            error = try? c.decodeIfPresent(String.self, forKey: .error)
+            type = try? c.decodeIfPresent(String.self, forKey: .type)
+            reply = try? c.decodeIfPresent(String.self, forKey: .reply)
+            handled = try? c.decodeIfPresent(Bool.self, forKey: .handled)
+            continue_conversation = try? c.decodeIfPresent(Bool.self, forKey: .continue_conversation)
+        }
+
+        var spokenReply: String? {
+            let r = (reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return r.isEmpty ? nil : r
+        }
     }
 
     private struct ErrorBody: Decodable {
@@ -171,7 +203,9 @@ struct BridgeClient: Sendable {
     }
 
     func grokbot(command: String, context: String, visionSummary: String, brain: String? = nil) async throws -> GrokBot {
-        var body = ["command": command, "context": context, "vision_summary": visionSummary]
+        // reply_inline: this app presents a synchronous brain reply itself, so the bridge should not
+        // also speak it through /events (older apps don't read the reply and rely on that).
+        var body = ["command": command, "context": context, "vision_summary": visionSummary, "reply_inline": "true"]
         if let brain, !brain.isEmpty { body["brain"] = brain }
         return try await request("POST", "/grokbot", body: body, timeout: 25)
     }
@@ -355,17 +389,24 @@ struct Brain: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let description: String
     let isDefault: Bool
+    /// `webhook` (default), `claude_code`, `codex` or `home_assistant`.
+    let type: String
+
+    static let homeAssistantType = "home_assistant"
+
+    var isHomeAssistant: Bool { type == Self.homeAssistantType }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description
+        case id, name, description, type
         case isDefault = "default"
     }
 
-    init(id: String, name: String, description: String = "", isDefault: Bool = false) {
+    init(id: String, name: String, description: String = "", isDefault: Bool = false, type: String = "webhook") {
         self.id = id
         self.name = name
         self.description = description
         self.isDefault = isDefault
+        self.type = type
     }
 
     init(from decoder: Decoder) throws {
@@ -374,6 +415,7 @@ struct Brain: Codable, Identifiable, Hashable, Sendable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? id
         description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
         isDefault = (try? c.decodeIfPresent(Bool.self, forKey: .isDefault)) ?? false
+        type = (try? c.decodeIfPresent(String.self, forKey: .type)) ?? "webhook"
     }
 }
 
@@ -496,9 +538,16 @@ final class BrainStore: ObservableObject, @unchecked Sendable {
         var lines = ["Backend brains available through the bridge (use the id):"]
         for b in list.prefix(20) {
             let desc = b.description.isEmpty ? "" : " — " + String(b.description.prefix(140))
-            lines.append("- " + b.id + ": " + b.name + desc)
+            let kind = b.isHomeAssistant ? " (Home Assistant)" : ""
+            lines.append("- " + b.id + ": " + b.name + kind + desc)
         }
         if !selected.isEmpty { lines.append("Currently selected brain: " + selected + ".") }
+        if let home = list.first(where: { $0.isHomeAssistant }) {
+            lines.append("Smart-home requests (lights, switches, plugs, climate/AC, fans, curtains/blinds, TV/projector/media, "
+                + "locks, garage, alarm, vacuum, scenes, or questions about the state of the home) go to the Home Assistant "
+                + "brain " + home.id + " unless the user named another brain. Pass the user's request as a short, direct "
+                + "sentence in their language. Home Assistant runs it right away and returns what it did.")
+        }
         lines.append("When the user names a brain (e.g. \"ask Coding\", \"fala com a Abby\"), send the request to that brain; "
             + "otherwise use the selected brain. Do not mention brain ids unless asked.")
         return lines.joined(separator: "\n")

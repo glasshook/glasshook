@@ -844,9 +844,23 @@ final class OpenAILiveClient: ObservableObject {
                 if let brain { log.add("🧠 Brain: \(brain)") }
                 let result = try await bridge.grokbot(command: command, context: context, visionSummary: visionSummary, brain: brain)
                 log.add("🤖➡️ Agente respondeu HTTP \(result.status_code ?? 0)")
-                content = result.ok
-                    ? "O agente recebeu o pedido \"\(Self.clip(command, 200))\" e está executando agora. Ainda não há confirmação de conclusão; diga que está em andamento."
-                    : "O agente não aceitou o pedido (\(result.error ?? "falhou")). A ação não foi executada."
+                if let reply = result.spokenReply {
+                    // Synchronous reply (Home Assistant, memory): the action already ran, so say what it answered.
+                    let handled = result.handled ?? true
+                    let source = result.isHomeAssistant ? "O Home Assistant" : "O backend"
+                    log.add("\(result.isHomeAssistant ? "🏠" : "🤖") \(handled ? "" : "(não executou) ")\(reply)")
+                    var text = handled
+                        ? "\(source) já executou o pedido e respondeu: \"\(Self.clip(reply, 400))\". Diga isso ao usuário, de forma breve e no idioma dele. Não diga que está em andamento."
+                        : "\(source) não conseguiu fazer o pedido e respondeu: \"\(Self.clip(reply, 400))\". Explique isso ao usuário, de forma breve e no idioma dele."
+                    if result.continue_conversation == true {
+                        text += " \(source) fez uma pergunta de volta: faça essa pergunta ao usuário."
+                    }
+                    content = text
+                } else {
+                    content = result.ok
+                        ? "O agente recebeu o pedido \"\(Self.clip(command, 200))\" e está executando agora. Ainda não há confirmação de conclusão; diga que está em andamento."
+                        : "O agente não aceitou o pedido (\(result.error ?? "falhou")). A ação não foi executada."
+                }
             } catch {
                 log.add("⚠️ Agente: \(error.localizedDescription)")
                 content = "Não consegui falar com o agente (\(Self.clip(error.localizedDescription, 120))). A ação não foi executada."
